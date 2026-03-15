@@ -1,0 +1,10 @@
+.env
+data/
+*.session
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+텔레그램 봇 api.env
+bot.log
+*.log
