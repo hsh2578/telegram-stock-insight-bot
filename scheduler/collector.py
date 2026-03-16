@@ -61,8 +61,8 @@ async def _auto_summary_job() -> None:
             messages_by_channel.setdefault(msg["channel_name"], []).append(msg)
 
         await acquire()
-        prompt = build_summary_prompt(today, messages_by_channel)
-        summary_text = await generate(prompt, None)
+        system, prompt = build_summary_prompt(today, messages_by_channel)
+        summary_text = await generate(prompt, None, system=system)
 
         # DB 저장 (오늘은 항상 덮어쓰기)
         await save_summary(today, summary_text, config.GEMINI_MODEL, [ch["id"] for ch in channels])
