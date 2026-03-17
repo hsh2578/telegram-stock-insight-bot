@@ -122,7 +122,8 @@ async def _call_gemini(
             kwargs["config"] = types.GenerateContentConfig(
                 system_instruction=system,
             )
-        return client.models.generate_content(**kwargs)
+        response = client.models.generate_content(**kwargs)
+        return response.text
 
     loop = asyncio.get_event_loop()
     return await asyncio.wait_for(

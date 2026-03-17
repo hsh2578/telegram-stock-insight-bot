@@ -76,6 +76,14 @@ async def _auto_summary_job() -> None:
 
     except Exception as e:
         logger.error(f"자동 요약 오류: {e}")
+        if _bot_client and config.ALLOWED_USER_ID:
+            try:
+                await _bot_client.send_message(
+                    config.ALLOWED_USER_ID,
+                    f"⚠️ 자동 요약 실패: {e}"
+                )
+            except Exception:
+                pass
 
 
 def start_scheduler() -> AsyncIOScheduler:
