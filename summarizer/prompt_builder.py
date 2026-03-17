@@ -238,16 +238,16 @@ def build_hotissue_prompt(target_date: date, url_messages: list[dict]) -> tuple[
         for url in urls:
             url_groups[url].append(msg)
 
-    # 공유 채널 수 기준 내림차순 정렬
+    # 공유 채널 수 기준 내림차순 정렬, 상위 30개만
     sorted_urls = sorted(
         url_groups.items(),
         key=lambda x: len({m["channel_name"] for m in x[1]}),
         reverse=True,
-    )
+    )[:30]
 
     lines = [
         f"[분석 대상 날짜] {date_str}",
-        f"[URL 포함 메시지 {len(url_messages)}건, 고유 URL {len(sorted_urls)}개]\n",
+        f"[URL 포함 메시지 {len(url_messages)}건, 상위 URL {len(sorted_urls)}개]\n",
     ]
 
     for url, msgs in sorted_urls:
@@ -255,7 +255,7 @@ def build_hotissue_prompt(target_date: date, url_messages: list[dict]) -> tuple[
         lines.append(f"\n🔗 URL: {url}")
         lines.append(f"   공유 채널 ({len(channels)}개): {', '.join(channels)}")
         for m in msgs:
-            text = truncate(m.get("text") or "", 500)
+            text = truncate(m.get("text") or "", 300)
             lines.append(f"   [{m['channel_name']}] {text}")
 
     return HOTISSUE_SYSTEM, "\n".join(lines)
