@@ -1,6 +1,9 @@
 import asyncio
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+KST = ZoneInfo("Asia/Seoul")
 from crawler.client import get_userbot
 from crawler.channel_fetcher import get_active_channels
 from crawler.message_fetcher import fetch_channels_incremental, fetch_channel_messages
@@ -38,7 +41,7 @@ async def _collect_job() -> None:
 
 async def _auto_summary_job() -> None:
     """매일 저녁 자동 일별 요약 생성 후 텔레그램 전송"""
-    today = date.today()
+    today = datetime.now(KST).date()
     logger.info(f"자동 요약 시작: {today}")
     try:
         client = await get_userbot()

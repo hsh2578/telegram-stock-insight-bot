@@ -1,12 +1,15 @@
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from telethon import TelegramClient
 from summarizer.rate_limiter import get_status
 import config
 
+KST = ZoneInfo("Asia/Seoul")
+
 
 async def status_handler(client: TelegramClient, event) -> None:
     rate = get_status()
-    now = datetime.now()
+    now = datetime.now(KST)
 
     next_hour = None
     for h in sorted(config.COLLECT_HOURS):
