@@ -2,6 +2,7 @@ import asyncio
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from telegram import Bot
 
 KST = ZoneInfo("Asia/Seoul")
 from crawler.client import get_userbot
@@ -18,12 +19,19 @@ from bot.formatters import split_message
 import config
 from utils.logger import logger
 
-_bot_client = None  # 텔레그램 메시지 전송용 bot 클라이언트
+_bot_client = None  # Telethon userbot (하위 호환)
 
 
 def set_bot_client(client) -> None:
     global _bot_client
     _bot_client = client
+
+
+async def _send_bot_message(chat_id: int, text: str) -> None:
+    """BOT_TOKEN으로 메시지 전송 (알림이 정상적으로 옴)"""
+    bot = Bot(token=config.BOT_TOKEN)
+    async with bot:
+        await bot.send_message(chat_id=chat_id, text=text)
 
 _scheduler: AsyncIOScheduler | None = None
 
@@ -70,18 +78,18 @@ async def _auto_summary_job() -> None:
         # DB 저장 (오늘은 항상 덮어쓰기)
         await save_summary(today, summary_text, config.GEMINI_MODEL, [ch["id"] for ch in channels])
 
-        # 텔레그램 전송
-        if _bot_client and config.ALLOWED_USER_ID:
+        # 텔레그램 전송 (BOT_TOKEN으로 전송하여 알림이 정상 수신됨)
+        if config.ALLOWED_USER_ID:
             header = f"📅 {today.strftime('%Y년 %m월 %d일')} 자동 시장 요약\n\n"
             for chunk in split_message(header + summary_text):
-                await _bot_client.send_message(config.ALLOWED_USER_ID, chunk)
+                await _send_bot_message(config.ALLOWED_USER_ID, chunk)
             logger.info(f"자동 요약 전송 완료: {today}")
 
     except Exception as e:
         logger.error(f"자동 요약 오류: {e}")
-        if _bot_client and config.ALLOWED_USER_ID:
+        if config.ALLOWED_USER_ID:
             try:
-                await _bot_client.send_message(
+                await _send_bot_message(
                     config.ALLOWED_USER_ID,
                     f"⚠️ 자동 요약 실패: {e}"
                 )
