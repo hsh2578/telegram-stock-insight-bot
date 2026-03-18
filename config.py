@@ -14,7 +14,9 @@ def _require(key: str) -> str:
 TELEGRAM_API_ID = int(_require("TELEGRAM_API_ID"))
 TELEGRAM_API_HASH = _require("TELEGRAM_API_HASH")
 BOT_TOKEN = _require("BOT_TOKEN")
-ALLOWED_USER_ID = int(_require("ALLOWED_USER_ID"))
+# 쉼표로 여러 사용자 ID 지정 가능 (예: 123456,789012)
+ALLOWED_USER_IDS = [int(uid.strip()) for uid in _require("ALLOWED_USER_ID").split(",")]
+ALLOWED_USER_ID = ALLOWED_USER_IDS[0]  # 자동요약 전송 대상 (첫 번째 사용자)
 GEMINI_API_KEY = _require("GEMINI_API_KEY")
 
 OPENROUTER_API_KEY = _require("OPENROUTER_API_KEY")

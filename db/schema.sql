@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS excluded_channels (
     excluded_at  TEXT NOT NULL
 );
 
+-- 승인된 사용자 (봇 사용 허용)
+CREATE TABLE IF NOT EXISTS approved_users (
+    user_id      INTEGER PRIMARY KEY,
+    username     TEXT,
+    first_name   TEXT,
+    approved_at  TEXT NOT NULL
+);
+
 -- 화이트리스트: 등록된 채널이 있으면 해당 채널만 수집
 CREATE TABLE IF NOT EXISTS watched_channels (
     channel_id   INTEGER PRIMARY KEY,
