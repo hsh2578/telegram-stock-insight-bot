@@ -71,11 +71,8 @@ async def _call_openrouter(
     else:
         messages.append({"role": "user", "content": prompt})
 
-    # 이미지 없으면 텍스트 모델 실패 후 Vision 모델도 텍스트용으로 시도
-    all_models = models if has_images else models + config.OPENROUTER_VISION_MODELS
-
     last_error = None
-    for model in all_models:
+    for model in models:
         try:
             logger.info(f"OpenRouter 시도: {model}")
             def _call(m=model, msgs=messages):
@@ -94,7 +91,7 @@ async def _call_openrouter(
             logger.warning(f"OpenRouter {model} 실패: {e}")
             last_error = e
 
-    raise RuntimeError(f"OpenRouter 모든 모델 실패 ({len(all_models)}개 시도): {last_error}")
+    raise RuntimeError(f"OpenRouter 모든 모델 실패 ({len(models)}개 시도): {last_error}")
 
 
 async def _call_gemini(

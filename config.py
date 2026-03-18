@@ -20,23 +20,27 @@ GEMINI_API_KEY = _require("GEMINI_API_KEY")
 OPENROUTER_API_KEY = _require("OPENROUTER_API_KEY")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-# OpenRouter 텍스트 모델 폴백 체인 (Weekly Tokens 순, 모두 무료)
+# OpenRouter 텍스트 모델 폴백 체인 (Weekly Tokens 순, 텍스트+Vision 통합)
 OPENROUTER_TEXT_MODELS = [
     "stepfun/step-3.5-flash:free",                     # 1.46T
+    "openrouter/hunter-alpha",                          # 1.08T  (Vision)
     "arcee-ai/trinity-large-preview:free",              # 456B
     "nvidia/nemotron-3-super-120b-a12b:free",           # 358B
+    "openrouter/healer-alpha",                          # 346B   (Vision)
     "z-ai/glm-4.5-air:free",                           # 51B
     "nvidia/nemotron-3-nano-30b-a3b:free",              # 35.7B
     "arcee-ai/trinity-mini:free",                       # 12.4B
+    "nvidia/nemotron-nano-12b-v2-vl:free",              # 9.34B  (Vision)
     "nvidia/nemotron-nano-9b-v2:free",                  # 6.03B
     "qwen/qwen3-coder:free",                           # 1.56B
     "meta-llama/llama-3.3-70b-instruct:free",           # 1.14B
     "openai/gpt-oss-120b:free",                         # 730M
     "liquid/lfm-2.5-1.2b-thinking:free",                # 448M
-    "mistralai/mistral-small-3.1-24b-instruct:free",    # 447M
+    "mistralai/mistral-small-3.1-24b-instruct:free",    # 447M   (Vision)
+    "google/gemma-3-27b-it:free",                       # 390M   (Vision)
 ]
 
-# OpenRouter 이미지(Vision) 모델 폴백 체인 (Weekly Tokens 순, 이미지 없을 때 텍스트용으로도 사용)
+# OpenRouter 이미지(Vision) 전용 모델 (이미지 포함 요청 시 사용)
 OPENROUTER_VISION_MODELS = [
     "openrouter/hunter-alpha",                          # 1.08T
     "openrouter/healer-alpha",                          # 346B
