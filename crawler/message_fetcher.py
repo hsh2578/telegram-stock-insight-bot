@@ -17,6 +17,8 @@ async def _index_to_vector_store(pending: list[dict]) -> int:
 
     - 텍스트가 없는(이미지 전용) 메시지는 벡터 저장 대상에서 제외
     - config.EMBEDDING_BATCH_SIZE 단위로 OpenAI embed API 호출
+    - 배치 간 sleep으로 rate limit 폭주 방지 (큰 채널 9000+ 메시지 대응)
+    - embed_batch 자체에 RateLimitError exponential backoff 내장
     - 실패 시 warning만 남기고 진행 (SQLite 저장은 이미 완료된 상태)
 
     Returns: 벡터 저장에 성공한 레코드 수
@@ -31,6 +33,10 @@ async def _index_to_vector_store(pending: list[dict]) -> int:
 
     batch_size = config.EMBEDDING_BATCH_SIZE
     total_upserted = 0
+    total_batches = (len(text_records) + batch_size - 1) // batch_size
+
+    # 큰 채널 (>10 배치)일 때만 sleep 적용 (작은 채널은 빠르게 처리)
+    apply_throttle = total_batches > 10
 
     for i in range(0, len(text_records), batch_size):
         batch = text_records[i : i + batch_size]
@@ -44,6 +50,12 @@ async def _index_to_vector_store(pending: list[dict]) -> int:
                 f"벡터 인덱싱 배치 실패 (크기={len(batch)}): {e} "
                 f"(SQLite는 저장됨, 다음 backfill에서 복구 가능)"
             )
+            # rate limit 에러 후 잠시 더 대기
+            await asyncio.sleep(3)
+
+        # 큰 채널은 배치 간 1.5초 throttle (분당 약 40배치 = 800k 토큰 안전 한도)
+        if apply_throttle and i + batch_size < len(text_records):
+            await asyncio.sleep(1.5)
 
     return total_upserted
 
@@ -128,11 +140,24 @@ async def fetch_channel_messages(
 async def fetch_channels_incremental(
     client: TelegramClient,
     channels: list[dict],
+    max_age_days: int | None = None,
 ) -> int:
     """
     스케줄러용: 각 채널에서 마지막 수집 이후 새 메시지만 수집
+
+    Args:
+        client: Telethon 클라이언트
+        channels: 수집할 채널 목록
+        max_age_days: 최대 N일 이전 메시지까지만 수집 (이전 메시지 만나면 중단).
+                      None이면 min_id 이후 전체 수집 (기존 동작).
+
     반환값: 전체 새 메시지 수
     """
+    cutoff_dt: datetime | None = None
+    if max_age_days is not None and max_age_days > 0:
+        cutoff_dt = datetime.now(KST) - timedelta(days=max_age_days)
+        logger.info(f"[수집] 최대 {max_age_days}일 이전 메시지까지 (cutoff: {cutoff_dt.isoformat()})")
+
     total = 0
     for channel in channels:
         channel_id = channel["id"]
@@ -144,9 +169,14 @@ async def fetch_channels_incremental(
 
         try:
             async for message in client.iter_messages(channel_id, min_id=min_id):
+                msg_dt_kst = message.date.replace(tzinfo=timezone.utc).astimezone(KST)
+
+                # max_age_days 컷오프: 이전 메시지면 중단
+                if cutoff_dt is not None and msg_dt_kst < cutoff_dt:
+                    break
+
                 text = message.text or ""
                 has_media = message.photo is not None
-                msg_dt_kst = message.date.replace(tzinfo=timezone.utc).astimezone(KST)
                 date_str = msg_dt_kst.strftime("%Y-%m-%d")
                 msg_timestamp = msg_dt_kst.isoformat()
 
