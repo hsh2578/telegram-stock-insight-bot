@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Bot
@@ -9,12 +9,16 @@ from crawler.client import get_userbot
 from crawler.channel_fetcher import get_active_channels
 from crawler.message_fetcher import fetch_channels_incremental, fetch_channel_messages
 from crawler.preprocessor import preprocess_messages
-from db.messages_repo import get_messages_by_date
+from db.messages_repo import (
+    get_messages_by_date,
+    get_messages_by_date_range,
+    get_messages_by_datetime_range_hybrid,
+)
 from db.summaries_repo import save_summary
 from db.excluded_channels_repo import get_excluded_ids
 from summarizer.gemini_client import generate
 from summarizer.rate_limiter import acquire
-from summarizer.prompt_builder import build_summary_prompt
+from summarizer.prompt_builder import build_summary_prompt, build_weekend_prompt
 from bot.formatters import split_message
 import config
 from utils.logger import logger
@@ -48,8 +52,12 @@ async def _collect_job() -> None:
 
 
 async def _auto_summary_job() -> None:
-    """매일 저녁 자동 일별 요약 생성 후 텔레그램 전송"""
+    """평일 저녁 자동 일별 요약 생성 후 텔레그램 전송 (토/일 스킵)"""
     today = datetime.now(KST).date()
+    # 토(5) / 일(6)은 장이 안 열리므로 스킵. 주말은 월요일 06시 _weekend_summary_job이 처리
+    if today.weekday() >= 5:
+        logger.info(f"자동 요약 스킵 (주말): {today}")
+        return
     logger.info(f"자동 요약 시작: {today}")
     try:
         client = await get_userbot()
@@ -75,6 +83,9 @@ async def _auto_summary_job() -> None:
         system, prompt = build_summary_prompt(today, messages_by_channel)
         summary_text = await generate(prompt, None, system=system)
 
+        if not summary_text or not summary_text.strip():
+            raise RuntimeError("LLM이 빈 응답을 반환했습니다 (OpenRouter/Gemini 모두 유효한 요약 생성 실패)")
+
         # DB 저장 (오늘은 항상 덮어쓰기)
         await save_summary(today, summary_text, config.GEMINI_MODEL, [ch["id"] for ch in channels])
 
@@ -97,6 +108,86 @@ async def _auto_summary_job() -> None:
                 pass
 
 
+async def _weekend_summary_job() -> None:
+    """월요일 아침 주말 종합 요약 생성 후 전송.
+
+    데이터 범위: 금요일 19:00 KST ~ 월요일 06:00 KST (시간 단위 필터)
+    - 신규 데이터 (timestamp 있음): 정확한 시간 범위로 필터
+    - 레거시 데이터 (timestamp NULL): 토~일 2일만 포함 (금요일 낮 중복 방지)
+    """
+    today = datetime.now(KST).date()          # 월요일
+    sunday = today - timedelta(days=1)
+    saturday = today - timedelta(days=2)
+    friday = today - timedelta(days=3)
+
+    # 시간 기반 범위: 금 19:00 KST ~ 월 06:00 KST
+    start_dt = datetime.combine(friday, datetime.min.time()).replace(hour=19, tzinfo=KST)
+    end_dt = datetime.combine(today, datetime.min.time()).replace(hour=6, tzinfo=KST)
+
+    logger.info(f"주말 요약 시작: {start_dt.isoformat()} ~ {end_dt.isoformat()}")
+    try:
+        client = await get_userbot()
+        channels = await get_active_channels(client)
+        excluded_ids = await get_excluded_ids()
+
+        # 누락 메시지 보강 수집 (금요일 저녁, 토, 일, 월요일 새벽 장전)
+        for channel in channels:
+            await fetch_channel_messages(client, channel, friday)   # 금요일 (저녁 부분)
+            await fetch_channel_messages(client, channel, saturday)
+            await fetch_channel_messages(client, channel, sunday)
+            await fetch_channel_messages(client, channel, today)    # 월요일 (새벽 부분)
+
+        # 하이브리드 쿼리: 신규 데이터는 시간 범위, 레거시는 토~일만
+        messages = await get_messages_by_datetime_range_hybrid(
+            start_ts=start_dt.isoformat(),
+            end_ts=end_dt.isoformat(),
+            legacy_start_date=saturday,
+            legacy_end_date=sunday,
+            excluded_channel_ids=excluded_ids,
+        )
+        messages = preprocess_messages(messages)
+
+        if not messages:
+            logger.warning(f"주말 요약: {start_dt} ~ {end_dt} 데이터 없음")
+            if config.ALLOWED_USER_ID:
+                await _send_bot_message(
+                    config.ALLOWED_USER_ID,
+                    f"📅 주말 ({friday.strftime('%m/%d 금')} 19시 ~ {today.strftime('%m/%d 월')} 6시) 수집 데이터가 없어 요약을 생성하지 못했습니다."
+                )
+            return
+
+        await acquire()
+        system, prompt = build_weekend_prompt(friday, sunday, messages)
+        summary_text = await generate(prompt, None, system=system)
+
+        if not summary_text or not summary_text.strip():
+            raise RuntimeError("LLM이 빈 응답을 반환했습니다 (OpenRouter/OpenAI 모두 유효한 요약 생성 실패)")
+
+        # DB 저장 (월요일 날짜로 저장)
+        await save_summary(today, summary_text, config.GEMINI_MODEL, [ch["id"] for ch in channels])
+
+        # 텔레그램 전송
+        if config.ALLOWED_USER_ID:
+            header = (
+                f"📅 월요일 장 시작 전 브리핑\n"
+                f"({friday.strftime('%m/%d 금')} 19시 ~ {today.strftime('%m/%d 월')} 6시)\n\n"
+            )
+            for chunk in split_message(header + summary_text):
+                await _send_bot_message(config.ALLOWED_USER_ID, chunk)
+            logger.info(f"주말 요약 전송 완료: {start_dt} ~ {end_dt}")
+
+    except Exception as e:
+        logger.error(f"주말 요약 오류: {e}")
+        if config.ALLOWED_USER_ID:
+            try:
+                await _send_bot_message(
+                    config.ALLOWED_USER_ID,
+                    f"⚠️ 주말 요약 실패: {e}"
+                )
+            except Exception:
+                pass
+
+
 def start_scheduler() -> AsyncIOScheduler:
     global _scheduler
     _scheduler = AsyncIOScheduler(timezone="Asia/Seoul")
@@ -110,17 +201,32 @@ def start_scheduler() -> AsyncIOScheduler:
             id=f"collect_{hour}",
         )
 
-    # 매일 저녁 자동 요약
+    # 평일(월~금) 저녁 자동 일별 요약
     _scheduler.add_job(
         _auto_summary_job,
         trigger="cron",
+        day_of_week="mon-fri",
         hour=config.AUTO_SUMMARY_HOUR,
         minute=0,
         id="auto_summary",
     )
 
+    # 월요일 아침 주말(토-일) 종합 요약
+    _scheduler.add_job(
+        _weekend_summary_job,
+        trigger="cron",
+        day_of_week="mon",
+        hour=config.WEEKEND_SUMMARY_HOUR,
+        minute=0,
+        id="weekend_summary",
+    )
+
     _scheduler.start()
-    logger.info(f"스케줄러 시작 (수집: {config.COLLECT_HOURS}시, 자동요약: {config.AUTO_SUMMARY_HOUR}시)")
+    logger.info(
+        f"스케줄러 시작 (수집: {config.COLLECT_HOURS}시, "
+        f"평일요약: 월-금 {config.AUTO_SUMMARY_HOUR}시, "
+        f"주말요약: 월 {config.WEEKEND_SUMMARY_HOUR}시)"
+    )
     return _scheduler
 
 

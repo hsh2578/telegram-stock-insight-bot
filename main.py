@@ -1,5 +1,6 @@
 import asyncio
 from db.connection import init_db, close_db
+from db.vector_store import init_vector_store
 from crawler.client import init_userbot, stop_userbot, get_userbot
 from scheduler.collector import start_scheduler, stop_scheduler, set_bot_client
 from bot.application import register_handlers
@@ -25,6 +26,7 @@ async def run_bot() -> None:
 async def main() -> None:
     logger.info("텔레그램 주식 요약 봇 시작")
     await init_db(config.DB_PATH)
+    await init_vector_store()
 
     while True:
         try:

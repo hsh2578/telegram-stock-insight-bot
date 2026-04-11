@@ -1,5 +1,7 @@
 .env
-data/
+# data/ 전체 무시하되 stock_master.json 만 화이트리스트
+data/*
+!data/stock_master.json
 *.session
 __pycache__/
 *.pyc
@@ -8,3 +10,13 @@ __pycache__/
 텔레그램 봇 api.env
 bot.log
 *.log
+
+# IDE / 툴 아티팩트
+.claude/
+
+# 자격증명/비밀 파일 (절대 커밋 금지)
+한국투자증권 Api.txt
+*api*.txt
+*API*.txt
+credentials.txt
+secrets.txt

@@ -12,6 +12,24 @@ async def get_db() -> aiosqlite.Connection:
     return _conn
 
 
+async def _migrate(conn: aiosqlite.Connection) -> None:
+    """기존 DB에 신규 컬럼이 없으면 ALTER TABLE로 추가 (additive only)."""
+    async with conn.execute("PRAGMA table_info(messages)") as cursor:
+        rows = await cursor.fetchall()
+    columns = {row[1] for row in rows}
+
+    if "timestamp" not in columns:
+        await conn.execute("ALTER TABLE messages ADD COLUMN timestamp TEXT")
+        await conn.commit()
+        logger.info("마이그레이션: messages.timestamp 컬럼 추가")
+
+    # 타임스탬프 인덱스는 항상 보장 (신규/기존 DB 모두)
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)"
+    )
+    await conn.commit()
+
+
 async def init_db(db_path: str) -> None:
     global _conn
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
@@ -24,6 +42,10 @@ async def init_db(db_path: str) -> None:
         schema = f.read()
     await _conn.executescript(schema)
     await _conn.commit()
+
+    # 기존 DB 마이그레이션 (신규 컬럼 추가)
+    await _migrate(_conn)
+
     logger.info(f"DB 초기화 완료: {db_path}")
 
 

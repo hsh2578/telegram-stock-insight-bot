@@ -2,7 +2,8 @@ CREATE TABLE IF NOT EXISTS messages (
     channel_id   INTEGER NOT NULL,
     channel_name TEXT    NOT NULL,
     message_id   INTEGER NOT NULL,
-    date         TEXT    NOT NULL,
+    date         TEXT    NOT NULL,   -- 'YYYY-MM-DD' KST 기준 (기존 쿼리 호환용)
+    timestamp    TEXT,                -- ISO 8601 KST 풀타임스탬프 (예: '2026-04-12T19:30:45+09:00')
     text         TEXT,
     has_media    INTEGER DEFAULT 0,
     image_path   TEXT,
@@ -11,6 +12,7 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_channel_date ON messages(channel_id, date);
 CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date);
+-- idx_messages_timestamp 인덱스는 _migrate()에서 생성 (기존 DB ALTER TABLE 후)
 
 CREATE TABLE IF NOT EXISTS summaries (
     date         TEXT PRIMARY KEY,

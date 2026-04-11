@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import re
 from pathlib import Path
 from openai import OpenAI
 from google import genai
@@ -10,10 +11,68 @@ import config
 from utils.logger import logger
 
 _openrouter: OpenAI | None = None
+_openai: OpenAI | None = None
 _gemini: genai.Client | None = None
 
-API_TIMEOUT = 120  # 초
-MAX_IMAGE_PX = 768  # 이미지 최대 크기 (메모리 절약)
+OPENROUTER_TIMEOUT = 45   # 초 - OpenRouter 무료 모델은 과부하 가능성 있어서 빨리 손절
+LLM_TIMEOUT = 90          # 초 - OpenAI/Gemini는 안정적이라 더 기다려줌
+MAX_IMAGE_PX = 768        # 이미지 최대 크기 (메모리 절약)
+
+
+# ============================================
+# 마크다운 제거 필터 (텔레그램 표시 품질 가드)
+# ============================================
+# 텔레그램은 plain text로 전송하므로 ** / ## / __ 같은 마크다운이
+# 그대로 보이면 가독성 저하. 모든 LLM 응답을 이 필터로 정리.
+
+_MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)      # **text** → text
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", re.DOTALL)  # *text* → text
+_MD_BOLD_UNDERSCORE_RE = re.compile(r"__(.+?)__", re.DOTALL)  # __text__ → text
+_MD_HEADER_RE = re.compile(r"^\s*#{1,6}\s+", re.MULTILINE)    # ## text → text (줄 시작)
+_MD_HR_RE = re.compile(r"^\s*(?:---+|\*\*\*+|___+)\s*$", re.MULTILINE)  # --- 수평선 제거
+_MD_CODE_FENCE_RE = re.compile(r"^```.*?$", re.MULTILINE)     # ``` 코드펜스 마커 제거 (내용은 유지)
+_MD_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")               # `code` → code
+
+
+def _strip_markdown(text: str) -> str:
+    """LLM 응답에서 텔레그램에 깨지는 마크다운 문법 제거.
+
+    - **bold** / __bold__ → bold
+    - *italic* → italic
+    - ## 헤더 → 헤더
+    - ``` 코드펜스 제거
+    - `inline code` → inline code
+    - --- 수평선 제거
+    - | --- | 테이블 헤더/구분선 제거
+
+    유지하는 것:
+    - 한글/영문/숫자
+    - 이모지
+    - 줄바꿈
+    - 리스트 기호 (-, ▸, 1. 등)
+    """
+    if not text:
+        return text
+
+    # 코드펜스 마커만 삭제 (내용은 유지)
+    text = _MD_CODE_FENCE_RE.sub("", text)
+    # 인라인 코드 `x` → x
+    text = _MD_INLINE_CODE_RE.sub(r"\1", text)
+    # 볼드 **x** → x
+    text = _MD_BOLD_RE.sub(r"\1", text)
+    # 볼드 __x__ → x
+    text = _MD_BOLD_UNDERSCORE_RE.sub(r"\1", text)
+    # 이탤릭 *x* → x (단, **x** 는 이미 처리됐고 *를 하나만 쓰는 경우만)
+    text = _MD_ITALIC_STAR_RE.sub(r"\1", text)
+    # 헤더 ## → 제거
+    text = _MD_HEADER_RE.sub("", text)
+    # --- 수평선 제거
+    text = _MD_HR_RE.sub("", text)
+
+    # 테이블 파이프 구분선 (| --- | --- |) 제거
+    text = re.sub(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$", "", text, flags=re.MULTILINE)
+
+    return text
 
 
 def _get_openrouter() -> OpenAI:
@@ -22,9 +81,21 @@ def _get_openrouter() -> OpenAI:
         _openrouter = OpenAI(
             base_url=config.OPENROUTER_BASE_URL,
             api_key=config.OPENROUTER_API_KEY,
-            timeout=API_TIMEOUT,
+            timeout=OPENROUTER_TIMEOUT,
         )
     return _openrouter
+
+
+def _get_openai() -> OpenAI:
+    global _openai
+    if _openai is None:
+        if not config.OPENAI_API_KEY:
+            raise RuntimeError("OPENAI_API_KEY가 .env에 설정되지 않았습니다")
+        _openai = OpenAI(
+            api_key=config.OPENAI_API_KEY,
+            timeout=LLM_TIMEOUT,
+        )
+    return _openai
 
 
 def _get_gemini() -> genai.Client:
@@ -80,18 +151,78 @@ async def _call_openrouter(
             loop = asyncio.get_event_loop()
             response = await asyncio.wait_for(
                 loop.run_in_executor(None, _call),
-                timeout=API_TIMEOUT,
+                timeout=OPENROUTER_TIMEOUT,
             )
-            logger.info(f"OpenRouter 성공: {model}")
-            return response.choices[0].message.content
+            # 응답 구조 검증: choices/content가 비어 있으면 실패로 간주
+            if not getattr(response, "choices", None):
+                raise ValueError("빈 choices")
+            message = response.choices[0].message
+            content = getattr(message, "content", None)
+            # reasoning 모델 대응: content가 비어있고 reasoning만 있는 경우 reasoning 사용
+            if not content or not content.strip():
+                reasoning = getattr(message, "reasoning", None)
+                if reasoning and reasoning.strip():
+                    content = reasoning
+                else:
+                    raise ValueError("빈 content")
+            logger.info(f"OpenRouter 성공: {model} ({len(content)}자)")
+            return content
         except asyncio.TimeoutError:
-            logger.warning(f"OpenRouter {model} 타임아웃 ({API_TIMEOUT}초)")
+            logger.warning(f"OpenRouter {model} 타임아웃 ({OPENROUTER_TIMEOUT}초)")
             last_error = TimeoutError(f"{model} 타임아웃")
         except Exception as e:
             logger.warning(f"OpenRouter {model} 실패: {e}")
             last_error = e
 
     raise RuntimeError(f"OpenRouter 모든 모델 실패 ({len(models)}개 시도): {last_error}")
+
+
+async def _call_openai(
+    prompt: str, image_paths: list[str] | None, system: str | None = None,
+) -> str:
+    """OpenAI GPT-4o-mini 호출 (유료 백업)"""
+    client = _get_openai()
+
+    messages: list[dict] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+
+    if image_paths:
+        content: list = [{"type": "text", "text": prompt}]
+        for path in image_paths:
+            try:
+                b64, mime = _encode_image(path)
+                content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{b64}"}
+                })
+            except Exception as e:
+                logger.warning(f"이미지 인코딩 실패 ({path}): {e}")
+        messages.append({"role": "user", "content": content})
+    else:
+        messages.append({"role": "user", "content": prompt})
+
+    logger.info(f"OpenAI 시도: {config.OPENAI_MODEL}")
+
+    def _call():
+        return client.chat.completions.create(
+            model=config.OPENAI_MODEL,
+            messages=messages,
+        )
+
+    loop = asyncio.get_event_loop()
+    response = await asyncio.wait_for(
+        loop.run_in_executor(None, _call),
+        timeout=LLM_TIMEOUT,
+    )
+
+    if not getattr(response, "choices", None):
+        raise ValueError("OpenAI 빈 choices")
+    content = response.choices[0].message.content
+    if not content or not content.strip():
+        raise ValueError("OpenAI 빈 content")
+    logger.info(f"OpenAI 성공: {config.OPENAI_MODEL} ({len(content)}자)")
+    return content
 
 
 async def _call_gemini(
@@ -123,10 +254,13 @@ async def _call_gemini(
         return response.text
 
     loop = asyncio.get_event_loop()
-    return await asyncio.wait_for(
+    result = await asyncio.wait_for(
         loop.run_in_executor(None, _call),
-        timeout=API_TIMEOUT,
+        timeout=LLM_TIMEOUT,
     )
+    if not result or not result.strip():
+        raise ValueError("Gemini 빈 응답")
+    return result
 
 
 async def generate(
@@ -134,15 +268,40 @@ async def generate(
     image_paths: list[str] | None = None,
     system: str | None = None,
 ) -> str:
-    """OpenRouter 우선 → 실패 시 Gemini 폴백. system: 별도 시스템 메시지"""
-    try:
-        return await _call_openrouter(prompt, image_paths, system=system)
-    except Exception as e:
-        logger.warning(f"OpenRouter 전체 실패: {e} → Gemini 폴백")
+    """2단 폴백 체인:
+    1차: OpenRouter 무료 체인 (비용 0)
+    2차: OpenAI GPT-4o-mini (유료, 안정적 백업)
 
+    모든 LLM 응답은 반환 전 _strip_markdown 필터를 거쳐 텔레그램 표시 품질 보장.
+
+    Gemini는 사용자 계정 무료 할당량이 0이라 제외됨.
+    _call_gemini 함수는 향후 필요 시 복구용으로 남겨둠.
+    """
+    raw: str | None = None
+    last_error: Exception | None = None
+
+    # 1차: OpenRouter 무료
     try:
-        result = await _call_gemini(prompt, image_paths, system=system)
-        logger.info("Gemini 폴백 성공")
-        return result
+        raw = await _call_openrouter(prompt, image_paths, system=system)
     except Exception as e:
-        raise RuntimeError(f"OpenRouter, Gemini 모두 실패: {e}")
+        last_error = e
+        logger.warning(f"OpenRouter 전체 실패: {e} → OpenAI 폴백")
+
+    # 2차: OpenAI 유료 (키 필수)
+    if raw is None:
+        if not config.OPENAI_API_KEY:
+            raise RuntimeError(f"OpenRouter 전체 실패, OpenAI 키도 설정되지 않음: {last_error}")
+        try:
+            raw = await _call_openai(prompt, image_paths, system=system)
+            logger.info("OpenAI 폴백 성공 (유료 호출 발생)")
+        except Exception as e:
+            raise RuntimeError(f"OpenRouter, OpenAI 모두 실패: {e}")
+
+    if raw is None:
+        raise RuntimeError("LLM 응답이 비어있습니다")
+
+    # 마크다운 후처리 필터 (텔레그램 표시 품질 가드)
+    cleaned = _strip_markdown(raw)
+    if len(cleaned) != len(raw):
+        logger.info(f"마크다운 필터 적용: {len(raw)} → {len(cleaned)}자")
+    return cleaned

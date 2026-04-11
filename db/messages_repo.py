@@ -10,15 +10,25 @@ async def insert_message(
     text: str | None,
     has_media: bool,
     image_path: str | None = None,
+    timestamp: str | None = None,
 ) -> None:
     db = await get_db()
     await db.execute(
         """
         INSERT OR IGNORE INTO messages
-            (channel_id, channel_name, message_id, date, text, has_media, image_path)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+            (channel_id, channel_name, message_id, date, timestamp, text, has_media, image_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (channel_id, channel_name, message_id, msg_date, text, int(has_media), image_path),
+        (
+            channel_id,
+            channel_name,
+            message_id,
+            msg_date,
+            timestamp,
+            text,
+            int(has_media),
+            image_path,
+        ),
     )
     await db.commit()
 
@@ -55,6 +65,53 @@ async def get_messages_by_date_range(
     async with db.execute(
         "SELECT * FROM messages WHERE date >= ? AND date <= ? ORDER BY date, channel_id, message_id",
         (start_date.isoformat(), end_date.isoformat()),
+    ) as cursor:
+        rows = await cursor.fetchall()
+
+    return [
+        dict(row)
+        for row in rows
+        if row["channel_id"] not in excluded_channel_ids
+    ]
+
+
+async def get_messages_by_datetime_range_hybrid(
+    start_ts: str,
+    end_ts: str,
+    legacy_start_date: date,
+    legacy_end_date: date,
+    excluded_channel_ids: set[int],
+) -> list[dict]:
+    """하이브리드 시간 범위 쿼리.
+
+    - 타임스탬프가 있는 신규 데이터: start_ts <= timestamp < end_ts 로 정확히 필터링
+    - 타임스탬프가 NULL인 레거시 데이터: legacy_start_date <= date <= legacy_end_date 로 날짜 필터링
+
+    주말 요약(금 19시 ~ 월 06시)에 사용. legacy는 토~일로 지정하여 금요일 낮 중복 회피.
+
+    Args:
+        start_ts: ISO 8601 포함 타임존, 예: '2026-04-10T19:00:00+09:00'
+        end_ts:   ISO 8601 포함 타임존, 예: '2026-04-13T06:00:00+09:00'
+        legacy_start_date: 레거시 데이터 날짜 범위 시작 (예: 토요일)
+        legacy_end_date:   레거시 데이터 날짜 범위 끝 (예: 일요일)
+    """
+    db = await get_db()
+    async with db.execute(
+        """
+        SELECT * FROM messages
+        WHERE (
+            (timestamp IS NOT NULL AND timestamp >= ? AND timestamp < ?)
+            OR
+            (timestamp IS NULL AND date >= ? AND date <= ?)
+        )
+        ORDER BY COALESCE(timestamp, date || 'T00:00:00+09:00'), channel_id, message_id
+        """,
+        (
+            start_ts,
+            end_ts,
+            legacy_start_date.isoformat(),
+            legacy_end_date.isoformat(),
+        ),
     ) as cursor:
         rows = await cursor.fetchall()
 
