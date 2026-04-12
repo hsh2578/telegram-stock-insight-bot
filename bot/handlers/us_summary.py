@@ -22,7 +22,7 @@ KST = timezone(timedelta(hours=9))
 async def us_summary_handler(client: TelegramClient, event) -> None:
     parts = event.raw_text.split()[1:]
 
-    # 날짜 파싱 (없으면 오늘 = 어젯밤 미국장)
+    # 날짜 파싱 (없으면 현재 시간대에 맞게 자동 결정)
     if parts:
         try:
             target = date.fromisoformat(parts[0])
@@ -33,16 +33,39 @@ async def us_summary_handler(client: TelegramClient, event) -> None:
                 "예: /us_summary 2026-04-10"
             )
             return
+        yesterday = target - timedelta(days=1)
+        start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
+        end_dt = datetime.combine(target, datetime.min.time()).replace(hour=6, minute=30, tzinfo=KST)
+        end_label = f"{target.strftime('%m/%d')} 06:30"
     else:
-        target = datetime.now(KST).date()
+        now = datetime.now(KST)
+        hour = now.hour
 
-    yesterday = target - timedelta(days=1)
-    start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
-    end_dt = datetime.combine(target, datetime.min.time()).replace(hour=6, minute=30, tzinfo=KST)
+        if hour >= 19:
+            # 저녁 7시 이후: 오늘 밤 미국장 (진행 중이거나 곧 시작)
+            # 범위: 오늘 19:00 ~ 지금
+            start_dt = datetime.combine(now.date(), datetime.min.time()).replace(hour=19, tzinfo=KST)
+            end_dt = now
+            end_label = f"현재 ({now.strftime('%H:%M')})"
+            yesterday = now.date()
+        elif hour < 7:
+            # 새벽 7시 전: 어젯밤 미국장 (아직 진행 중이거나 방금 끝남)
+            # 범위: 어제 19:00 ~ 지금
+            yesterday = now.date() - timedelta(days=1)
+            start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
+            end_dt = now
+            end_label = f"현재 ({now.strftime('%H:%M')})"
+        else:
+            # 오전 7시 ~ 저녁 7시: 어젯밤 완료된 미국장
+            # 범위: 어제 19:00 ~ 오늘 06:30
+            yesterday = now.date() - timedelta(days=1)
+            start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
+            end_dt = datetime.combine(now.date(), datetime.min.time()).replace(hour=6, minute=30, tzinfo=KST)
+            end_label = f"{now.date().strftime('%m/%d')} 06:30"
 
     await event.respond(
         f"🇺🇸 미국 시장 요약 생성 중...\n"
-        f"범위: {yesterday.strftime('%m/%d')} 19:00 ~ {target.strftime('%m/%d')} 06:30 KST"
+        f"범위: {start_dt.strftime('%m/%d %H:%M')} ~ {end_label} KST"
     )
 
     excluded_ids = await get_excluded_ids()
