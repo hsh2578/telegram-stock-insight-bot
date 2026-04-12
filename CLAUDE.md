@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-텔레그램 주식 채널 자동 수집 + LLM 요약 봇. Telethon userbot으로 채널 메시지를 수집하고, OpenRouter/Gemini LLM으로 분석하여 텔레그램으로 전송한다.
+텔레그램 주식 채널 자동 수집 + LLM 요약 봇. Telethon userbot으로 채널 메시지를 수집하고, OpenAI/OpenRouter/Gemini LLM으로 분석하여 텔레그램으로 전송한다. 한국투자증권(KIS) API로 실시간 시세·수급·지수를 주입해 할루시네이션을 차단하고, ChromaDB RAG로 과거 메시지 벡터 검색을 지원한다.
 
 ## How to Run
 
@@ -13,49 +13,79 @@ pip install -r requirements.txt
 python main.py
 ```
 
-`.env` 필수: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `BOT_TOKEN`, `ALLOWED_USER_ID`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
+`.env` 필수 키:
+- `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `BOT_TOKEN`, `ALLOWED_USER_ID`
+- `OPENAI_API_KEY` (주 LLM + 임베딩), `GEMINI_API_KEY` (폴백), `OPENROUTER_API_KEY` (보조 폴백)
+- `KIS_APP_KEY`, `KIS_APP_SECRET` (KIS OpenAPI), `KIS_BASE_URL` (기본 모의투자)
+
+DB 상태 확인: `python scripts/check_db.py` (SQLite vs ChromaDB 카운트 비교)
 
 ## Architecture
 
-**데이터 흐름:** Telegram Channels → Crawler → DB(SQLite) → Preprocessor → Prompt Builder → LLM(OpenRouter→Gemini 폴백) → Formatter → Telegram User
+**데이터 흐름:**
+Telegram Channels → Crawler(Telethon) → SQLite(영구) + ChromaDB(벡터) → Preprocessor → [KIS 스냅샷 주입] → Prompt Builder → LLM(OpenAI → OpenRouter → Gemini 폴백) → Tool Calling(KIS) → Formatter → Telegram
 
 **핵심 레이어:**
-- `crawler/` - Telethon userbot 기반 채널 메시지 수집 (증분 수집, 미디어 다운로드)
-- `db/` - aiosqlite, Repository 패턴 (`messages_repo`, `summaries_repo`, `excluded_channels_repo`, `watched_channels_repo`)
-- `summarizer/` - LLM 호출 파이프라인. OpenRouter 무료 모델 체인 → Gemini 폴백
-- `bot/handlers/` - 명령어별 핸들러 (summary, weekly, hotissue, stock, news, chat 등)
-- `scheduler/` - APScheduler로 자동 수집(0,4,8,12,16,18,20시) + 자동 요약(19시)
+- `crawler/` - Telethon userbot 수집 + 증분/미디어 다운로드. `kis_api.py`는 KIS OpenAPI sync 래퍼 (종목, 지수, 업종, 시장 수급, 환율, 재무)
+- `db/` - aiosqlite Repository 패턴 + `vector_store.py`(ChromaDB)
+- `summarizer/` - `gemini_client.py`(LLM 폴백 체인 + Tool Calling), `kis_service.py`(async 래퍼 + 스냅샷 빌더), `embedder.py`(OpenAI embedding), `prompt_builder.py`(시스템/프롬프트 생성), `rate_limiter.py`
+- `bot/handlers/` - 명령어별 핸들러 (summary, us_summary, weekend, weekly, hotissue, stock, news, chat, watch, register, channels, status, refresh)
+- `scheduler/collector.py` - APScheduler. 매시간 수집 + 19시 한국 요약 + 07시(화-토) 미국 요약 + 월요일 06시 주말 요약
 
 ## Key Patterns
 
 ### System/Prompt 분리
-`prompt_builder.py`의 모든 `build_*()` 함수는 `(system, prompt)` 튜플을 반환한다. 핸들러에서 `generate(prompt, system=system)` 형태로 호출. `gemini_client.py`의 `generate()`는 OpenRouter에 system message, Gemini에 `system_instruction`으로 분리 전달.
+`prompt_builder.py`의 모든 `build_*()` 함수는 `(system, prompt)` 튜플 반환. 핸들러는 `generate(prompt, None, system=system)` 호출. `gemini_client.py`의 `generate()`가 OpenAI는 system message로, Gemini는 `system_instruction`으로 분리 전달.
 
 ### LLM 폴백 체인
-`gemini_client.py`: OpenRouter 텍스트 모델 5개 순차 시도 → 전부 실패 시 Gemini 2.0 Flash 폴백. 이미지 포함 시 Vision 모델 체인 사용.
+`gemini_client.py`: OpenAI(`gpt-4o-mini`) 먼저 시도 → 실패 시 OpenRouter 텍스트 모델 체인 → 최종 Gemini 2.0 Flash. 이미지 포함 시 Vision 모델 분기.
+
+### KIS Tool Calling
+OpenAI function calling으로 LLM이 필요시 자율 호출. 등록 Tool: `resolve_stock_code`, `get_stock_price`, `get_investor_trend`, `get_us_stock_price`, `get_kr_index`, `get_us_index`, `get_kr_sector_index`, `get_market_investor_flow`, `get_foreign_institution_top`, `get_usd_krw_rate`. `_execute_tool()`에서 디스패치.
+
+### KIS 사전 주입 (할루시네이션 차단)
+요약 핸들러는 LLM 호출 전에 `build_kr_market_snapshot()` / `build_us_market_snapshot()` + `build_date_context()` 를 프롬프트 맨 앞에 prepend. **과거 날짜 수동 요약 시에는 KIS 스냅샷 생략** (시점 불일치 방지). 자동 스케줄은 항상 현재 시점이라 주입됨.
+
+### 3-소스 데이터 원칙 (프롬프트 규칙)
+모든 요약 프롬프트는 (A) 사전 주입 KIS 확정 데이터, (B) LLM Tool Call 결과, (C) 채널 데이터 — 이 셋만 쓰도록 강제. 학습 지식 수치 사용 금지. 개별 종목 수치는 B 먼저 시도 → 실패 시 C 폴백 → 둘 다 없으면 정성 표현.
+
+### RAG (벡터 검색)
+`db/vector_store.py`(ChromaDB) + `summarizer/embedder.py`(OpenAI `text-embedding-3-small`, 1536 dim). 수집된 메시지는 SQLite에 저장 후 배치 임베딩(`EMBEDDING_BATCH_SIZE=100`). `/chat` 같은 자유 질문에서 관련 과거 메시지 time-decay 재랭킹으로 검색. ChromaDB 초기화 실패해도 봇은 정상 작동(graceful degradation, RAG만 비활성).
 
 ### Rate Limiter
-`rate_limiter.py`: 15 calls/min, 1500/day. async lock으로 동시 호출 방지.
+`rate_limiter.py`: 15 calls/min, 1500/day (Gemini 무료 기준). async lock으로 동시 호출 방지.
 
 ### 메시지 포매팅
-`bot/formatters.py`의 `split_message()`로 텔레그램 4096자 제한 처리.
+`bot/formatters.py`의 `split_message()`로 텔레그램 `TELEGRAM_MAX_LEN=4096` 제한 처리.
 
 ## Important Rules
 
-- **텔레그램 포맷**: LLM 프롬프트에 마크다운 테이블(`| --- |`), 헤더(`###`), 굵은글씨(`**`) 사용 금지. 텔레그램에서 깨진다. 이모지+줄바꿈으로 구조화.
-- **새 명령어 추가 시**: `bot/handlers/`에 핸들러 파일 생성 → `bot/application.py`에 import + 이벤트 등록 → `/start` 안내 메시지에 추가
-- **새 프롬프트 추가 시**: `prompt_builder.py`에 `XXX_SYSTEM` 상수 + `build_xxx_prompt()` 함수 추가. 반드시 `(system, prompt)` 튜플 반환.
-- **전체 async**: 모든 I/O는 async/await. DB, API, Telegram 호출 모두 비동기.
+- **텔레그램 포맷**: LLM 프롬프트·출력에 마크다운 테이블(`| --- |`), 헤더(`###`), 굵은글씨(`**`) 사용 금지. 텔레그램에서 깨진다. 이모지+줄바꿈으로 구조화.
+- **새 명령어 추가 시**: `bot/handlers/`에 핸들러 파일 생성 → `bot/application.py`에 import + 이벤트 등록 → `/start` 안내 메시지에 추가.
+- **새 프롬프트 추가 시**: `prompt_builder.py`에 `XXX_SYSTEM` 상수 + `build_xxx_prompt()` 함수 추가. 반드시 `(system, prompt)` 튜플 반환. 시스템 프롬프트에 "3-소스 원칙" 블록 포함.
+- **새 KIS Tool 추가 시**: `crawler/kis_api.py`에 sync 함수 → `summarizer/kis_service.py`에 async 래퍼(+캐시) → `summarizer/gemini_client.py`의 `kis_tools` 리스트에 스키마 등록 → `_execute_tool()`에 dispatch 추가.
+- **Python 3.10 호환**: 파이프 타입(`X | None`) 쓰는 파일은 `from __future__ import annotations` 필수 (서버 Python 3.10).
+- **전체 async**: 모든 I/O는 async/await. DB, API, Telegram 호출 모두 비동기. sync KIS 호출은 `loop.run_in_executor`로 래핑.
 - **단일 사용자**: `from_users=config.ALLOWED_USER_ID`로 모든 핸들러 접근 제한.
 
 ## Config Constants (config.py)
 
-- `MAX_CHARS_PER_CHANNEL = 3000` - 일일 요약 채널당 LLM 입력 최대
-- `MAX_CHARS_PER_CHANNEL_WEEKLY = 800` - 주간 요약 채널당
+- `MAX_CHARS_PER_CHANNEL = 3000` / `MAX_CHARS_PER_CHANNEL_WEEKLY = 800` - LLM 입력 채널당 최대
 - `TELEGRAM_MAX_LEN = 4096` - 메시지 분할 기준
-- `COLLECT_HOURS = [0, 4, 8, 12, 16, 18, 20]` - 자동 수집 시간
-- `AUTO_SUMMARY_HOUR = 19` - 자동 요약 시간
+- `COLLECT_HOURS = range(24)` - 1시간 간격 자동 수집
+- `AUTO_SUMMARY_HOUR = 19` - 월-금 저녁 한국 일별 요약
+- `AUTO_US_SUMMARY_HOUR = 7` - 화-토 아침 미국 세션 요약
+- `OPENAI_MODEL`, `GEMINI_MODEL`, `OPENROUTER_TEXT_MODELS` - LLM 폴백 체인 구성
+- `EMBEDDING_MODEL`, `EMBEDDING_BATCH_SIZE`, `EMBEDDING_MAX_CHARS` - RAG 파라미터
+- `KIS_RATE_LIMIT_PER_SEC = 18` - KIS 모의투자 제한
 
 ## Deploy
 
-`deploy/setup.sh` + `deploy/telegram-bot.service`로 Oracle Cloud Free Tier 배포 준비됨. systemd 서비스로 자동 재시작.
+Google Cloud VM(Oracle Cloud 설정 파일은 `deploy/setup.sh` + `deploy/telegram-bot.service`). systemd 서비스로 자동 재시작. 배포 흐름:
+
+```bash
+cd ~/telegram-bot && git pull && sudo systemctl restart telegram-bot
+journalctl -u telegram-bot -n 100 -f
+```
+
+venv를 통해 `pip install -r requirements.txt` 실행. ChromaDB 메모리 부담 크므로 VM 메모리 모니터링 필요.
