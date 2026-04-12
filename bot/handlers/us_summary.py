@@ -42,26 +42,26 @@ async def us_summary_handler(client: TelegramClient, event) -> None:
         hour = now.hour
 
         if hour >= 19:
-            # 저녁 7시 이후: 오늘 밤 미국장 (진행 중이거나 곧 시작)
+            # 저녁 7시 이후: 오늘 밤 미국장 세션 시작 (진행 중)
             # 범위: 오늘 19:00 ~ 지금
             start_dt = datetime.combine(now.date(), datetime.min.time()).replace(hour=19, tzinfo=KST)
             end_dt = now
             end_label = f"현재 ({now.strftime('%H:%M')})"
             yesterday = now.date()
         elif hour < 7:
-            # 새벽 7시 전: 어젯밤 미국장 (아직 진행 중이거나 방금 끝남)
+            # 새벽 7시 전: 어젯밤 미국장 세션 아직 진행 중
             # 범위: 어제 19:00 ~ 지금
             yesterday = now.date() - timedelta(days=1)
             start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
             end_dt = now
             end_label = f"현재 ({now.strftime('%H:%M')})"
         else:
-            # 오전 7시 ~ 저녁 7시: 어젯밤 완료된 미국장
-            # 범위: 어제 19:00 ~ 오늘 06:30
+            # 오전 7시 ~ 저녁 7시: 어젯밤 세션 완료 (하루 종일 같은 답)
+            # 범위: 어제 19:00 ~ 오늘 07:00
             yesterday = now.date() - timedelta(days=1)
             start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
-            end_dt = datetime.combine(now.date(), datetime.min.time()).replace(hour=6, minute=30, tzinfo=KST)
-            end_label = f"{now.date().strftime('%m/%d')} 06:30"
+            end_dt = datetime.combine(now.date(), datetime.min.time()).replace(hour=7, tzinfo=KST)
+            end_label = f"{now.date().strftime('%m/%d')} 07:00"
 
     await event.respond(
         f"🇺🇸 미국 시장 요약 생성 중...\n"

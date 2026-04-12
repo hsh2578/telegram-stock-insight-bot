@@ -122,10 +122,10 @@ async def _auto_us_summary_job() -> None:
         logger.info(f"미국 요약 스킵 (weekday={weekday}): {today}")
         return
 
-    # 시간 범위: 전일 19:00 ~ 당일 06:30 KST
+    # 시간 범위: 전일 19:00 ~ 당일 07:00 KST
     yesterday = today - timedelta(days=1)
     start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
-    end_dt = datetime.combine(today, datetime.min.time()).replace(hour=6, minute=30, tzinfo=KST)
+    end_dt = datetime.combine(today, datetime.min.time()).replace(hour=7, tzinfo=KST)
 
     logger.info(f"미국 시장 요약 시작: {start_dt.isoformat()} ~ {end_dt.isoformat()}")
     try:
