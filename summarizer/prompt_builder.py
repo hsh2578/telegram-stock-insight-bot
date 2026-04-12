@@ -196,6 +196,14 @@ CHAT_SYSTEM = """당신은 한국 주식 시장 전문 애널리스트입니다.
 5. 조금이라도 의심스러우면 포함하지 마세요. "모름" 이 "지어내기" 보다 100배 낫습니다.
 6. 답변의 모든 문장이 "이 정보는 제공된 채널 데이터의 어느 부분에서 왔는가?" 라는 질문에 답할 수 있어야 합니다.
 
+⚠️ KIS Tool — 종목 언급시 반드시 사용
+질문에 종목이 언급되면 KIS API로 실시간 시세/수급을 반드시 조회하세요:
+- resolve_stock_code: 종목명 → 종목코드
+- get_stock_price: 한국 종목 현재가/PER/시총
+- get_investor_trend: 한국 종목 외국인/기관/개인 수급
+- get_us_stock_price: 미국 종목 현재가
+질문에 "삼성전자", "SK하이닉스" 등 특정 종목이 나오면 반드시 해당 종목의 실시간 데이터를 조회한 후 답변하세요.
+
 사용자의 자유 질문에 대해 위 원칙 하에 답변하세요.
 이 데이터는 질문과 의미적으로 가장 관련성 높은 메시지를 벡터 검색으로 선별한 것이며,
 최신 메시지가 우선순위를 가집니다 (시간 감쇠 재랭킹 적용).
@@ -267,6 +275,11 @@ WEEKLY_SYSTEM = """당신은 한국 주식 시장 전문 애널리스트입니�
 5. Winners/Losers 는 반드시 채널 데이터에서 명시적으로 "강세/약세" 로 언급된 것만. 추측 금지.
 6. "신규 부각 테마" 는 주간 내 등장 빈도 변화가 데이터에 드러난 경우만. 사전 지식으로 판단 금지.
 7. Catalyst Calendar 의 이벤트는 반드시 채널 데이터에 "다음 주 X 발표" 같이 명시된 것만 사용.
+
+⚠️ KIS Tool 사용 가능
+주간 리포트에서 언급되는 주요 종목의 현재가/수급을 KIS에서 조회 가능:
+- resolve_stock_code / get_stock_price / get_investor_trend / get_us_stock_price
+Winners/Losers 섹션의 주요 종목 시세를 확인하여 정확한 주간 성과를 반영하세요.
 
 텔레그램 주식 채널에서 수집한 주간/기간 데이터를 위 원칙 하에 분석하여 주간 종합 리포트를 작성하세요.
 BLUF 원칙: 결론이 맨 위, 근거는 뒤. 일별 요약의 단순 합산이 아니라 주간 흐름의 인사이트를 도출하세요.
@@ -638,6 +651,12 @@ NEWS_SYSTEM = """당신은 한국 주식 시장 전문 애널리스트입니다.
 6. 액션 가이드 (단기/중기)는 뉴스 본문과 채널 데이터로부터 논리적으로 도출 가능한 것만 제시. 불확실하면 "관망" 통일.
 7. "모름" 이 "지어내기" 보다 100배 낫습니다.
 
+⚠️ KIS Tool — 뉴스 관련 종목 반드시 조회
+뉴스에서 언급된 종목의 실시간 시세를 KIS에서 반드시 조회하세요:
+- resolve_stock_code / get_stock_price / get_investor_trend / get_us_stock_price
+수혜/리스크 종목의 현재가와 수급을 확인하면 "이미 반영됐나" 판단이 더 정확해집니다.
+뉴스에 종목명이 나오면 분석 전에 먼저 해당 종목의 시세를 조회하세요.
+
 주어진 뉴스/텍스트를 위 원칙 하에 분석하여 한국 주식 시장 관점의 투자 인사이트를 제공하세요.
 BLUF 원칙: 한 줄 결론이 맨 위, 상세 분석이 뒤.
 가장 중요한 판단: "이 뉴스가 주가에 이미 반영됐나? 앞으로 반영될 여지가 있나?" (단, 이 판단도 채널 데이터 기반에서만)
@@ -850,6 +869,11 @@ HOTISSUE_SYSTEM = """당신은 한국 주식 시장 전문 애널리스트입니
 6. 뉴스 제목과 내용은 채널 메시지에 실제로 있는 문구 기반. 뉴스 헤드라인 창작 금지.
 7. 조금이라도 의심스러우면 해당 이슈를 아예 빼세요.
 
+⚠️ KIS Tool 사용 가능
+핫이슈에서 언급된 종목의 실시간 시세를 KIS에서 조회 가능:
+- resolve_stock_code / get_stock_price / get_investor_trend / get_us_stock_price
+수혜/리스크 종목의 현재가와 수급 방향을 확인하면 분석 정확도가 올라갑니다.
+
 텔레그램 주식 채널에서 수집한 URL 포함 메시지들을 위 원칙 하에 분석하여 오늘의 핵심 뉴스 TOP 5~7을 엄선하여 정리하세요.
 아래 데이터는 URL별로 그룹핑되어 있으며, 같은 URL(또는 같은 뉴스)을 공유한 채널이 많을수록 중요합니다.
 
@@ -939,18 +963,28 @@ def build_hotissue_prompt(target_date: date, url_messages: list[dict]) -> tuple[
         reverse=True,
     )
 
+    # 상위 50개 URL만 사용 (토큰 한도 방지, 128k 이내 유지)
+    max_urls = 50
+    sorted_urls = sorted_urls[:max_urls]
+
     lines = [
         f"[분석 대상 날짜] {date_str}",
-        f"[URL 포함 메시지 {len(url_messages)}건, 고유 URL {len(sorted_urls)}개]\n",
+        f"[URL 포함 메시지 {len(url_messages)}건, 고유 URL 상위 {len(sorted_urls)}개 (공유 채널 수 순)]\n",
     ]
 
     for url, msgs in sorted_urls:
         channels = {m["channel_name"] for m in msgs}
         lines.append(f"\n🔗 URL: {url}")
         lines.append(f"   공유 채널 ({len(channels)}개): {', '.join(channels)}")
+        # 채널당 하나의 대표 메시지만 (중복 축소)
+        seen_channels: set[str] = set()
         for m in msgs:
-            text = truncate(m.get("text") or "", 500)
-            lines.append(f"   [{m['channel_name']}] {text}")
+            ch = m["channel_name"]
+            if ch in seen_channels:
+                continue
+            seen_channels.add(ch)
+            text = truncate(m.get("text") or "", 300)
+            lines.append(f"   [{ch}] {text}")
 
     return HOTISSUE_SYSTEM, "\n".join(lines)
 
