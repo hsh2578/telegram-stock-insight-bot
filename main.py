@@ -26,7 +26,10 @@ async def run_bot() -> None:
 async def main() -> None:
     logger.info("텔레그램 주식 요약 봇 시작")
     await init_db(config.DB_PATH)
-    await init_vector_store()
+    try:
+        await init_vector_store()
+    except Exception as e:
+        logger.warning(f"ChromaDB 초기화 실패 (봇은 정상 작동, RAG 검색만 제한됨): {e}")
 
     while True:
         try:
