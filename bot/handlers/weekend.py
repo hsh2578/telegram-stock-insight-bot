@@ -102,16 +102,19 @@ async def weekend_handler(client: TelegramClient, event) -> None:
         return
 
     try:
-        from summarizer.kis_service import build_kr_market_snapshot, build_us_market_snapshot
+        from summarizer.kis_service import build_kr_market_snapshot, build_us_market_snapshot, build_date_context
         kr_snap, us_snap = await asyncio.gather(
             build_kr_market_snapshot(),
             build_us_market_snapshot(),
         )
         snapshot = (kr_snap + "\n" + us_snap).strip()
+        date_ctx = build_date_context()
         await acquire()
         system, prompt = build_weekend_prompt(friday, sunday, messages)
+        prefix = date_ctx
         if snapshot:
-            prompt = snapshot + "\n\n" + prompt
+            prefix += "\n" + snapshot
+        prompt = prefix + "\n\n" + prompt
         answer = await generate(prompt, None, system=system)
 
         header = (

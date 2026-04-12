@@ -8,7 +8,7 @@
 
 import asyncio
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from crawler import kis_api
@@ -219,6 +219,42 @@ async def build_us_market_snapshot() -> str:
 
     if len(lines) == 1:
         return ""
+    return "\n".join(lines) + "\n"
+
+
+# ============================================
+# 날짜·요일 헬퍼: LLM이 요일 계산 틀리는 문제 해결
+# ============================================
+_KST = timezone(timedelta(hours=9))
+_WEEKDAY_KR = ["월", "화", "수", "목", "금", "토", "일"]
+
+
+def build_date_context(days_ahead: int = 7) -> str:
+    """현재 시각 + 앞으로 N일 날짜·요일 표를 프롬프트에 주입.
+
+    LLM이 날짜-요일 매칭을 틀리는 문제를 방지.
+    예:
+        📅 날짜 참조표 (요일 계산은 반드시 아래 표만 사용)
+        현재: 2026-04-13 월요일 03:00 KST
+        내일 이후:
+        - 2026-04-14 (화)
+        - 2026-04-15 (수)
+        ...
+    "이번 주 주요 일정" 섹션은 반드시 이 표에 있는 날짜만 사용.
+    """
+    now = datetime.now(_KST)
+    today_wd = _WEEKDAY_KR[now.weekday()]
+    lines = [
+        "📅 날짜 참조표 (요일 계산은 반드시 아래 표만 사용. 직접 계산하지 말 것)",
+        f"현재: {now.strftime('%Y-%m-%d')} {today_wd}요일 {now.strftime('%H:%M')} KST",
+        "앞으로 7일:",
+    ]
+    for i in range(1, days_ahead + 1):
+        d = now + timedelta(days=i)
+        wd = _WEEKDAY_KR[d.weekday()]
+        lines.append(f"- {d.strftime('%Y-%m-%d')} ({wd})")
+    lines.append("")
+    lines.append("⚠️ '이번 주 주요 일정' 섹션은 반드시 (1) 위 날짜 중 하나 + (2) 채널 데이터에 명시된 이벤트, 두 조건 모두 만족 시에만 포함. 요일 표기는 위 표대로.")
     return "\n".join(lines) + "\n"
 
 
