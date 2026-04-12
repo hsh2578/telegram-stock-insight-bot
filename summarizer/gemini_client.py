@@ -75,6 +75,69 @@ def _strip_markdown(text: str) -> str:
     return text
 
 
+# ============================================
+# 종목코드 검증 필터 (LLM 위조 차단)
+# ============================================
+# LLM (gpt-oss-20b, gpt-4o-mini 모두) 이 채널 데이터에 없는 종목코드를
+# 본인 학습 데이터에서 만들어내는 경향이 있음 (예: 폴라리스세원(158298) → 실제 091340).
+# stock_master.json 에 등록된 코드만 허용하고, 미등록 코드는 괄호째 제거.
+
+_STOCK_CODE_RE = re.compile(r"\((\d{6})\)")  # (005930) 패턴
+
+_known_codes: set[str] | None = None
+
+
+def _load_known_codes() -> set[str]:
+    """stock_master.json 에서 유효한 종목코드 집합 로드."""
+    global _known_codes
+    if _known_codes is not None:
+        return _known_codes
+
+    import json
+    from pathlib import Path
+    path = Path(__file__).resolve().parent.parent / "data" / "stock_master.json"
+    codes: set[str] = set()
+    try:
+        if path.exists():
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for code in data.get("stocks", {}).values():
+                if code and len(code) == 6 and code.isdigit():
+                    codes.add(code)
+            for code in data.get("aliases", {}).values():
+                if code and len(code) == 6 and code.isdigit():
+                    codes.add(code)
+    except Exception as e:
+        logger.warning(f"종목 마스터 로드 실패: {e}")
+
+    _known_codes = codes
+    return _known_codes
+
+
+def _verify_stock_codes(text: str) -> str:
+    """LLM 응답에서 종목코드 (6자리 숫자) 를 검증.
+
+    stock_master.json 에 등록된 코드만 유지.
+    미등록 코드는 "(코드 미확인)" 으로 교체.
+
+    예: "폴라리스세원(158298)" → "폴라리스세원(코드 미확인)"
+    예: "삼성전자(005930)" → 그대로 유지
+    """
+    known = _load_known_codes()
+    if not known:
+        return text  # 마스터 로드 실패 시 원본 유지
+
+    def _replace(match: re.Match) -> str:
+        code = match.group(1)
+        if code in known:
+            return match.group(0)  # 유효 → 유지
+        else:
+            logger.info(f"종목코드 위조 차단: ({code}) → (코드 미확인)")
+            return "(코드 미확인)"
+
+    return _STOCK_CODE_RE.sub(_replace, text)
+
+
 def _get_openrouter() -> OpenAI:
     global _openrouter
     if _openrouter is None:
@@ -304,4 +367,8 @@ async def generate(
     cleaned = _strip_markdown(raw)
     if len(cleaned) != len(raw):
         logger.info(f"마크다운 필터 적용: {len(raw)} → {len(cleaned)}자")
+
+    # 종목코드 검증 필터 (LLM 위조 차단)
+    cleaned = _verify_stock_codes(cleaned)
+
     return cleaned
