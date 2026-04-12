@@ -10,6 +10,7 @@ from bot.handlers.stock import stock_handler
 from bot.handlers.news import news_handler, analyze_handler
 from bot.handlers.hotissue import hotissue_handler
 from bot.handlers.us_summary import us_summary_handler
+from bot.handlers.weekend import weekend_handler
 from bot.handlers.register import register_handler, approval_callback
 from db.users_repo import is_approved
 import config
@@ -56,6 +57,7 @@ def register_handlers(client: TelegramClient) -> None:
             "/stock 삼성전자 - 종목 투자포인트 분석\n"
             "/hotissue - 오늘 주요 핫이슈 (여러 채널 공통 언급)\n"
             "/us_summary - 어젯밤 미국 시장 요약\n"
+            "/weekend - 주말 시장 종합 요약\n"
             "/news [URL] - 뉴스 기사 투자 분석\n"
             "/analyze [텍스트] - 텍스트 직접 분석\n"
             "/status - 현재 상태\n"
@@ -140,6 +142,12 @@ def register_handlers(client: TelegramClient) -> None:
         if not await _check_or_reject(event):
             return
         await us_summary_handler(client, event)
+
+    @client.on(events.NewMessage(pattern=r'^/weekend'))
+    async def weekend(event):
+        if not await _check_or_reject(event):
+            return
+        await weekend_handler(client, event)
 
     @client.on(events.NewMessage(pattern=r'^/news'))
     async def news(event):
