@@ -18,7 +18,7 @@ from db.summaries_repo import save_summary
 from db.excluded_channels_repo import get_excluded_ids
 from summarizer.gemini_client import generate
 from summarizer.rate_limiter import acquire
-from summarizer.prompt_builder import build_summary_prompt, build_weekend_prompt
+from summarizer.prompt_builder import build_summary_prompt, build_weekend_prompt, build_us_summary_prompt
 from bot.formatters import split_message
 import config
 from utils.logger import logger
@@ -103,6 +103,75 @@ async def _auto_summary_job() -> None:
                 await _send_bot_message(
                     config.ALLOWED_USER_ID,
                     f"⚠️ 자동 요약 실패: {e}"
+                )
+            except Exception:
+                pass
+
+
+async def _auto_us_summary_job() -> None:
+    """매일 아침 7시 미국 시장 요약 (전일 19:00 KST ~ 당일 06:30 KST).
+
+    화~토 실행 (월요일은 주말 요약이 06시에 이미 발송).
+    일요일은 미국장 없어서 스킵.
+    """
+    today = datetime.now(KST).date()
+    weekday = today.weekday()
+
+    # 일(6), 월(0) 스킵. 일=미국장 없음. 월=주말 요약이 6시에 별도 발송.
+    if weekday in (0, 6):
+        logger.info(f"미국 요약 스킵 (weekday={weekday}): {today}")
+        return
+
+    # 시간 범위: 전일 19:00 ~ 당일 06:30 KST
+    yesterday = today - timedelta(days=1)
+    start_dt = datetime.combine(yesterday, datetime.min.time()).replace(hour=19, tzinfo=KST)
+    end_dt = datetime.combine(today, datetime.min.time()).replace(hour=6, minute=30, tzinfo=KST)
+
+    logger.info(f"미국 시장 요약 시작: {start_dt.isoformat()} ~ {end_dt.isoformat()}")
+    try:
+        client = await get_userbot()
+        excluded_ids = await get_excluded_ids()
+
+        # 하이브리드 쿼리: 전일 저녁 ~ 당일 새벽 메시지
+        messages = await get_messages_by_datetime_range_hybrid(
+            start_ts=start_dt.isoformat(),
+            end_ts=end_dt.isoformat(),
+            legacy_start_date=yesterday,  # 레거시: 전일 날짜만
+            legacy_end_date=yesterday,
+            excluded_channel_ids=excluded_ids,
+        )
+        messages = preprocess_messages(messages)
+
+        if not messages:
+            logger.warning(f"미국 요약: {start_dt} ~ {end_dt} 데이터 없음")
+            if config.ALLOWED_USER_ID:
+                await _send_bot_message(
+                    config.ALLOWED_USER_ID,
+                    f"🇺🇸 미국 시장 요약: 어젯밤 수집 데이터가 없어 요약을 생성하지 못했습니다."
+                )
+            return
+
+        await acquire()
+        system, prompt = build_us_summary_prompt(messages)
+        summary_text = await generate(prompt, None, system=system)
+
+        if not summary_text or not summary_text.strip():
+            raise RuntimeError("LLM이 빈 응답을 반환했습니다")
+
+        # 텔레그램 전송
+        if config.ALLOWED_USER_ID:
+            header = f"🇺🇸 미국 시장 요약 ({yesterday.strftime('%m/%d')} 야간)\n\n"
+            for chunk in split_message(header + summary_text):
+                await _send_bot_message(config.ALLOWED_USER_ID, chunk)
+            logger.info(f"미국 요약 전송 완료: {start_dt} ~ {end_dt}")
+
+    except Exception as e:
+        logger.error(f"미국 요약 오류: {e}")
+        if config.ALLOWED_USER_ID:
+            try:
+                await _send_bot_message(
+                    config.ALLOWED_USER_ID,
+                    f"⚠️ 미국 시장 요약 실패: {e}"
                 )
             except Exception:
                 pass
@@ -211,6 +280,16 @@ def start_scheduler() -> AsyncIOScheduler:
         id="auto_summary",
     )
 
+    # 매일 아침 미국 시장 요약 (화~토, 07:00 KST)
+    _scheduler.add_job(
+        _auto_us_summary_job,
+        trigger="cron",
+        day_of_week="tue-sat",
+        hour=config.AUTO_US_SUMMARY_HOUR,
+        minute=0,
+        id="auto_us_summary",
+    )
+
     # 월요일 아침 주말(토-일) 종합 요약
     _scheduler.add_job(
         _weekend_summary_job,
@@ -223,8 +302,9 @@ def start_scheduler() -> AsyncIOScheduler:
 
     _scheduler.start()
     logger.info(
-        f"스케줄러 시작 (수집: {config.COLLECT_HOURS}시, "
-        f"평일요약: 월-금 {config.AUTO_SUMMARY_HOUR}시, "
+        f"스케줄러 시작 (수집: 매시, "
+        f"한국요약: 월-금 {config.AUTO_SUMMARY_HOUR}시, "
+        f"미국요약: 화-토 {config.AUTO_US_SUMMARY_HOUR}시, "
         f"주말요약: 월 {config.WEEKEND_SUMMARY_HOUR}시)"
     )
     return _scheduler

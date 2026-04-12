@@ -76,11 +76,12 @@ CHAT_RERANK_CANDIDATE_MULT = 4                  # 재랭킹 후보 풀 배수 (t
 MAX_IMAGES_PER_CHANNEL_PER_DAY = 3
 MESSAGE_DELAY = 0.5      # 채널 간 딜레이 (초)
 IMAGE_DELAY = 1.5        # 이미지 다운로드 간 딜레이 (초)
-MAX_CHARS_PER_CHANNEL = 3000        # 일일 요약: 채널당 LLM 입력 최대 글자수
+MAX_CHARS_PER_CHANNEL = 3000        # 일일 요약: 채널당 LLM 입력 최대 (최신 메시지 우선 유지)
 MAX_CHARS_PER_CHANNEL_WEEKLY = 800  # 주간 요약: 채널당 글자수 (7일×23채널 = 약 13만자 이내)
 
 TELEGRAM_MAX_LEN = 4096  # 텔레그램 메시지 최대 길이
 
 COLLECT_HOURS = list(range(24))  # 자동 수집 시간 (1시간 간격, 0~23시)
-AUTO_SUMMARY_HOUR = 19          # 자동 일별 요약 시간 (저녁 7시, 월~금)
+AUTO_SUMMARY_HOUR = 19          # 자동 한국 일별 요약 시간 (저녁 7시, 월~금)
+AUTO_US_SUMMARY_HOUR = 7        # 자동 미국 일별 요약 시간 (아침 7시, 화~토)
 WEEKEND_SUMMARY_HOUR = 6        # 주말 종합 요약 시간 (월요일 오전 6시, 토+일 정리)

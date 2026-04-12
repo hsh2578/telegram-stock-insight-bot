@@ -267,25 +267,167 @@ async def _call_openai(
 
     logger.info(f"OpenAI 시도: {config.OPENAI_MODEL}")
 
+    # KIS Tool Calling 정의
+    kis_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "resolve_stock_code",
+                "description": "한국 주식 종목명으로 6자리 종목코드를 찾습니다. 예: 삼성전자 → 005930",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "stock_name": {"type": "string", "description": "종목명 (예: 삼성전자, SK하이닉스)"}
+                    },
+                    "required": ["stock_name"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_stock_price",
+                "description": "종목코드로 실시간 현재가/PER/PBR/시총/52주 최고최저/거래량을 조회합니다",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "stock_code": {"type": "string", "description": "6자리 종목코드 (예: 005930)"}
+                    },
+                    "required": ["stock_code"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_investor_trend",
+                "description": "한국 종목의 최근 N일간 외국인/기관/개인 순매수 동향을 조회합니다",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "stock_code": {"type": "string", "description": "6자리 종목코드"},
+                        "days": {"type": "integer", "description": "조회 일수 (기본 10)", "default": 10},
+                    },
+                    "required": ["stock_code"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_us_stock_price",
+                "description": "미국 주식 현재가/PER/PBR/52주 최고최저/거래량을 조회합니다",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "ticker": {"type": "string", "description": "미국 주식 티커 (예: AAPL, NVDA, MSFT)"},
+                        "exchange": {"type": "string", "description": "거래소 코드: NAS=나스닥, NYS=뉴욕, AMS=아멕스", "default": "NAS"},
+                    },
+                    "required": ["ticker"],
+                },
+            },
+        },
+    ]
+
     def _call():
         return client.chat.completions.create(
             model=config.OPENAI_MODEL,
             messages=messages,
+            tools=kis_tools,
+            tool_choice="auto",
         )
 
     loop = asyncio.get_event_loop()
-    response = await asyncio.wait_for(
-        loop.run_in_executor(None, _call),
-        timeout=LLM_TIMEOUT,
-    )
 
-    if not getattr(response, "choices", None):
-        raise ValueError("OpenAI 빈 choices")
-    content = response.choices[0].message.content
-    if not content or not content.strip():
-        raise ValueError("OpenAI 빈 content")
-    logger.info(f"OpenAI 성공: {config.OPENAI_MODEL} ({len(content)}자)")
-    return content
+    # Tool Calling 루프: LLM이 tool 요청하면 실행하고 결과 돌려줌
+    max_tool_rounds = 5  # 무한 루프 방지
+    for round_idx in range(max_tool_rounds):
+        response = await asyncio.wait_for(
+            loop.run_in_executor(None, _call),
+            timeout=LLM_TIMEOUT,
+        )
+
+        if not getattr(response, "choices", None):
+            raise ValueError("OpenAI 빈 choices")
+
+        msg = response.choices[0].message
+
+        # Tool 호출 요청이 없으면 최종 응답
+        if not msg.tool_calls:
+            content = msg.content
+            if not content or not content.strip():
+                raise ValueError("OpenAI 빈 content")
+            logger.info(f"OpenAI 성공: {config.OPENAI_MODEL} ({len(content)}자, tool_rounds={round_idx})")
+            return content
+
+        # Tool 호출 실행
+        messages.append(msg)  # assistant의 tool_call 메시지 추가
+
+        for tool_call in msg.tool_calls:
+            fn_name = tool_call.function.name
+            import json as _json
+            try:
+                fn_args = _json.loads(tool_call.function.arguments)
+            except _json.JSONDecodeError:
+                fn_args = {}
+
+            logger.info(f"Tool 호출: {fn_name}({fn_args})")
+
+            # 실제 KIS 함수 실행
+            try:
+                result = await _execute_tool(fn_name, fn_args)
+                result_str = _json.dumps(result, ensure_ascii=False, default=str)
+            except Exception as e:
+                result_str = _json.dumps({"error": str(e)}, ensure_ascii=False)
+                logger.warning(f"Tool 실행 실패: {fn_name}: {e}")
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call.id,
+                "content": result_str,
+            })
+
+        # 다음 라운드에서 LLM이 tool 결과를 보고 계속 생성
+        def _call():
+            return client.chat.completions.create(
+                model=config.OPENAI_MODEL,
+                messages=messages,
+                tools=kis_tools,
+                tool_choice="auto",
+            )
+
+    raise RuntimeError(f"Tool calling {max_tool_rounds}라운드 초과")
+
+
+async def _execute_tool(fn_name: str, fn_args: dict):
+    """Tool 이름에 따라 실제 KIS/유틸 함수 실행."""
+    from crawler.kis_api import get_current_price, get_investor_trend as kis_get_trend
+    from utils.stock_resolver import resolve_stock_code as _resolve
+
+    if fn_name == "resolve_stock_code":
+        code, canonical = _resolve(fn_args.get("stock_name", ""))
+        return {"stock_code": code, "canonical_name": canonical}
+
+    elif fn_name == "get_stock_price":
+        code = fn_args.get("stock_code", "")
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, get_current_price, code)
+
+    elif fn_name == "get_investor_trend":
+        code = fn_args.get("stock_code", "")
+        days = fn_args.get("days", 10)
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, kis_get_trend, code, days)
+
+    elif fn_name == "get_us_stock_price":
+        from crawler.kis_api import get_us_current_price
+        ticker = fn_args.get("ticker", "")
+        excd = fn_args.get("exchange", "NAS")
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, get_us_current_price, ticker, excd)
+
+    else:
+        return {"error": f"알 수 없는 tool: {fn_name}"}
 
 
 async def _call_gemini(
@@ -331,34 +473,20 @@ async def generate(
     image_paths: list[str] | None = None,
     system: str | None = None,
 ) -> str:
-    """2단 폴백 체인:
-    1차: OpenRouter 무료 체인 (비용 0)
-    2차: OpenAI GPT-4o-mini (유료, 안정적 백업)
+    """OpenAI GPT-4o-mini 직행. OpenRouter 무료 체인은 실패율 90%+, 90초 낭비로 제거.
 
-    모든 LLM 응답은 반환 전 _strip_markdown 필터를 거쳐 텔레그램 표시 품질 보장.
+    모든 LLM 응답은 반환 전 _strip_markdown + _verify_stock_codes 필터 적용.
 
-    Gemini는 사용자 계정 무료 할당량이 0이라 제외됨.
-    _call_gemini 함수는 향후 필요 시 복구용으로 남겨둠.
+    OpenRouter/_call_gemini 함수는 코드에 남겨두되 generate()에서 호출하지 않음.
+    향후 무료 체인 복구 필요 시 이 함수만 수정하면 됨.
     """
-    raw: str | None = None
-    last_error: Exception | None = None
+    if not config.OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY가 .env에 설정되지 않았습니다")
 
-    # 1차: OpenRouter 무료
     try:
-        raw = await _call_openrouter(prompt, image_paths, system=system)
+        raw = await _call_openai(prompt, image_paths, system=system)
     except Exception as e:
-        last_error = e
-        logger.warning(f"OpenRouter 전체 실패: {e} → OpenAI 폴백")
-
-    # 2차: OpenAI 유료 (키 필수)
-    if raw is None:
-        if not config.OPENAI_API_KEY:
-            raise RuntimeError(f"OpenRouter 전체 실패, OpenAI 키도 설정되지 않음: {last_error}")
-        try:
-            raw = await _call_openai(prompt, image_paths, system=system)
-            logger.info("OpenAI 폴백 성공 (유료 호출 발생)")
-        except Exception as e:
-            raise RuntimeError(f"OpenRouter, OpenAI 모두 실패: {e}")
+        raise RuntimeError(f"OpenAI 호출 실패: {e}")
 
     if raw is None:
         raise RuntimeError("LLM 응답이 비어있습니다")
