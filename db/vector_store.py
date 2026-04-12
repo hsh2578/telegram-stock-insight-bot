@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """ChromaDB 로컬 벡터 저장소 래퍼.
 
 컬렉션: telegram_messages

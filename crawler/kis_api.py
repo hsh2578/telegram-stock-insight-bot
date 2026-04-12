@@ -1,3 +1,4 @@
+from __future__ import annotations
 """한국투자증권 OpenAPI 래퍼 (sync 버전).
 
 기능:

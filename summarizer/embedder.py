@@ -1,3 +1,4 @@
+from __future__ import annotations
 """OpenAI text-embedding-3-small 래퍼.
 
 - 단일 텍스트 임베딩: embed_text()

@@ -1,3 +1,4 @@
+from __future__ import annotations
 """종목명 → 종목코드 매핑 유틸.
 
 data/stock_master.json 로드 후:
