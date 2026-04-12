@@ -69,8 +69,12 @@ async def weekend_handler(client: TelegramClient, event) -> None:
         # 토/일: 금 19시 ~ 지금 (진행 중인 주말)
         end_dt = now
         end_label = f"현재 ({now.strftime('%H:%M')})"
+    elif weekday == 0 and now.hour < 6:
+        # 월요일 06시 이전: 주말 세션 아직 진행 중
+        end_dt = now
+        end_label = f"현재 ({now.strftime('%H:%M')})"
     else:
-        # 월~금: 금 19시 ~ 월 06시 (완료된 주말)
+        # 월 06시 이후 ~ 금: 완료된 주말 (같은 답)
         end_dt = datetime.combine(monday, datetime.min.time()).replace(hour=6, tzinfo=KST)
         end_label = f"{monday.strftime('%m/%d 월')} 06시"
 
