@@ -87,7 +87,10 @@ async def us_summary_handler(client: TelegramClient, event) -> None:
 
     try:
         from summarizer.kis_service import build_us_market_snapshot, build_date_context
-        snapshot = await build_us_market_snapshot()
+        # 과거 날짜(사용자가 명시적으로 date 인자를 준 경우)에는 KIS 스냅샷 생략:
+        # KIS는 현재 시세만 반환하므로 과거 세션과 시점이 맞지 않음.
+        is_current = not parts
+        snapshot = await build_us_market_snapshot() if is_current else ""
         date_ctx = build_date_context()
         await acquire()
         system, prompt = build_us_summary_prompt(messages)

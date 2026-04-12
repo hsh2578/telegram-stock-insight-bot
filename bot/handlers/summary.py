@@ -67,10 +67,12 @@ async def summary_handler(client: TelegramClient, event) -> None:
         for msg in messages:
             messages_by_channel.setdefault(msg["channel_name"], []).append(msg)
 
-        # 텍스트 전용 요약 (KIS 실시간 시장 데이터 사전 주입)
+        # 텍스트 전용 요약 (KIS 실시간 시장 데이터 사전 주입 — 오늘 날짜에만)
         try:
             from summarizer.kis_service import build_kr_market_snapshot, build_date_context
-            snapshot = await build_kr_market_snapshot()
+            from datetime import datetime, timezone, timedelta
+            today_kst = datetime.now(timezone(timedelta(hours=9))).date()
+            snapshot = await build_kr_market_snapshot() if target_date == today_kst else ""
             date_ctx = build_date_context()
             await acquire()
             system, prompt = build_summary_prompt(target_date, messages_by_channel)
