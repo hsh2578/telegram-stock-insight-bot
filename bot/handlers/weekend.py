@@ -4,6 +4,7 @@
 /weekend 2026-04-07 → 특정 월요일 기준 주말 요약
 """
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from telethon import TelegramClient
 from db.messages_repo import get_messages_by_datetime_range_hybrid
@@ -101,8 +102,16 @@ async def weekend_handler(client: TelegramClient, event) -> None:
         return
 
     try:
+        from summarizer.kis_service import build_kr_market_snapshot, build_us_market_snapshot
+        kr_snap, us_snap = await asyncio.gather(
+            build_kr_market_snapshot(),
+            build_us_market_snapshot(),
+        )
+        snapshot = (kr_snap + "\n" + us_snap).strip()
         await acquire()
         system, prompt = build_weekend_prompt(friday, sunday, messages)
+        if snapshot:
+            prompt = snapshot + "\n\n" + prompt
         answer = await generate(prompt, None, system=system)
 
         header = (

@@ -291,6 +291,210 @@ def get_daily_price(code: str, days: int = 60) -> list[dict]:
 
 
 # ============================================
+# 3-2. 국내 지수 (KOSPI / KOSDAQ)
+# ============================================
+_KR_INDEX_CODE = {
+    "KOSPI": "0001",
+    "코스피": "0001",
+    "KOSDAQ": "1001",
+    "코스닥": "1001",
+    "KOSPI200": "2001",
+    "코스피200": "2001",
+}
+
+
+def get_kr_index(market: str) -> dict:
+    """국내 지수 현재가.
+
+    market: "KOSPI", "KOSDAQ", "KOSPI200" (대소문자·한글 허용)
+    """
+    key = market.upper().strip()
+    code = _KR_INDEX_CODE.get(key) or _KR_INDEX_CODE.get(market.strip())
+    if not code:
+        return {"error": f"알 수 없는 지수명: {market} (허용: KOSPI, KOSDAQ, KOSPI200)"}
+
+    url = f"{config.KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-index-price"
+    tr_id = "FHPUP02100000"
+    params = {
+        "FID_COND_MRKT_DIV_CODE": "U",
+        "FID_INPUT_ISCD": code,
+    }
+    data = _api_get(url, tr_id, params)
+    if data.get("rt_cd") != "0":
+        return {"error": data.get("msg1", "조회 실패")}
+
+    output = data.get("output", {})
+    return {
+        "지수명": market,
+        "지수코드": code,
+        "현재가": _safe_float(output.get("bstp_nmix_prpr")),
+        "전일대비": _safe_float(output.get("bstp_nmix_prdy_vrss")),
+        "등락률": _safe_float(output.get("bstp_nmix_prdy_ctrt")),
+        "거래량": _safe_int(output.get("acml_vol")),
+        "시가": _safe_float(output.get("bstp_nmix_oprc")),
+        "고가": _safe_float(output.get("bstp_nmix_hgpr")),
+        "저가": _safe_float(output.get("bstp_nmix_lwpr")),
+    }
+
+
+# ============================================
+# 3-3. 업종별 지수 (반도체, 자동차 등)
+# ============================================
+# KIS 업종 코드 (잘 쓰이는 것들, FID_COND_MRKT_DIV_CODE=U)
+_KR_SECTOR_CODE = {
+    "제조업": "2101",
+    "전기전자": "2201",
+    "반도체": "2207",
+    "운수장비": "2202",
+    "자동차": "2202",
+    "화학": "2203",
+    "철강금속": "2205",
+    "의료정밀": "2206",
+    "건설": "2208",
+    "유통": "2303",
+    "운수창고": "2301",
+    "통신": "2302",
+    "금융": "2401",
+    "은행": "2402",
+    "증권": "2403",
+    "보험": "2404",
+    "서비스업": "2501",
+    "바이오": "2601",
+    "의약품": "2601",
+    "게임": "2602",
+}
+
+
+def get_kr_sector_index(sector: str) -> dict:
+    """업종별 지수 현재가·등락률.
+
+    sector: "반도체", "자동차", "은행", "바이오" 등 (한글 기준)
+    """
+    code = _KR_SECTOR_CODE.get(sector.strip())
+    if not code:
+        return {
+            "error": f"알 수 없는 업종: {sector}",
+            "허용_업종": list(_KR_SECTOR_CODE.keys()),
+        }
+
+    url = f"{config.KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-index-price"
+    tr_id = "FHPUP02100000"
+    params = {
+        "FID_COND_MRKT_DIV_CODE": "U",
+        "FID_INPUT_ISCD": code,
+    }
+    data = _api_get(url, tr_id, params)
+    if data.get("rt_cd") != "0":
+        return {"error": data.get("msg1", "조회 실패")}
+
+    output = data.get("output", {})
+    return {
+        "업종명": sector,
+        "업종코드": code,
+        "현재가": _safe_float(output.get("bstp_nmix_prpr")),
+        "전일대비": _safe_float(output.get("bstp_nmix_prdy_vrss")),
+        "등락률": _safe_float(output.get("bstp_nmix_prdy_ctrt")),
+    }
+
+
+# ============================================
+# 3-4. 시장 전체 투자자별 매매동향 (KOSPI/KOSDAQ 외국인·기관·개인)
+# ============================================
+def get_market_investor_flow(market: str = "KOSPI") -> dict:
+    """KOSPI/KOSDAQ 전체 시장의 외국인/기관/개인 순매수 금액 (당일).
+
+    market: "KOSPI" 또는 "KOSDAQ"
+    단위: 백만원
+    """
+    key = market.upper().strip()
+    if key in ("KOSPI", "코스피"):
+        market_code = "0001"
+    elif key in ("KOSDAQ", "코스닥"):
+        market_code = "1001"
+    else:
+        return {"error": f"알 수 없는 시장: {market} (허용: KOSPI, KOSDAQ)"}
+
+    # 시장별 투자자매매동향 (일별)
+    url = f"{config.KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-investor-daily-by-market"
+    tr_id = "FHPTJ04040000"
+    params = {
+        "FID_INPUT_ISCD_1": "KSP" if market_code == "0001" else "KSQ",
+        "FID_INPUT_ISCD": market_code,
+        "FID_INPUT_DATE_1": datetime.now().strftime("%Y%m%d"),
+    }
+    try:
+        data = _api_get(url, tr_id, params)
+    except Exception as e:
+        return {"error": f"KIS 호출 실패: {e}"}
+
+    if data.get("rt_cd") != "0":
+        return {"error": data.get("msg1", "조회 실패")}
+
+    items = data.get("output", [])
+    if not items:
+        return {"error": "데이터 없음 (장 시간 외일 수 있음)"}
+
+    # output[0] = 가장 최근일
+    latest = items[0] if isinstance(items, list) else items
+    return {
+        "시장": market,
+        "일자": latest.get("stck_bsop_date", ""),
+        "외국인_순매수_백만원": _safe_int(latest.get("frgn_ntby_tr_pbmn")),
+        "기관_순매수_백만원": _safe_int(latest.get("orgn_ntby_tr_pbmn")),
+        "개인_순매수_백만원": _safe_int(latest.get("prsn_ntby_tr_pbmn")),
+    }
+
+
+# ============================================
+# 3-5. 외국인/기관 순매수 상위 종목
+# ============================================
+def get_foreign_institution_top(market: str = "KOSPI", top_n: int = 10) -> dict:
+    """외국인·기관 순매수 상위 종목 (당일).
+
+    market: "KOSPI" / "KOSDAQ"
+    """
+    key = market.upper().strip()
+    if key in ("KOSPI", "코스피"):
+        market_div = "0000"  # 전체 시장
+    elif key in ("KOSDAQ", "코스닥"):
+        market_div = "1001"
+    else:
+        market_div = "0000"
+
+    url = f"{config.KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/foreign-institution-total"
+    tr_id = "FHPTJ04400000"
+    params = {
+        "FID_COND_MRKT_DIV_CODE": "V",
+        "FID_COND_SCR_DIV_CODE": "16449",
+        "FID_INPUT_ISCD": market_div,
+        "FID_DIV_CLS_CODE": "0",
+        "FID_RANK_SORT_CLS_CODE": "0",  # 순매수
+        "FID_ETC_CLS_CODE": "0",
+    }
+    try:
+        data = _api_get(url, tr_id, params)
+    except Exception as e:
+        return {"error": f"KIS 호출 실패: {e}"}
+
+    if data.get("rt_cd") != "0":
+        return {"error": data.get("msg1", "조회 실패")}
+
+    items = data.get("output", [])
+    result = []
+    for item in items[:top_n]:
+        result.append({
+            "종목코드": item.get("mksc_shrn_iscd", ""),
+            "종목명": item.get("hts_kor_isnm", ""),
+            "현재가": _safe_int(item.get("stck_prpr")),
+            "등락률": _safe_float(item.get("prdy_ctrt")),
+            "외국인_순매수": _safe_int(item.get("frgn_ntby_qty")),
+            "기관_순매수": _safe_int(item.get("orgn_ntby_qty")),
+        })
+
+    return {"시장": market, "상위_종목": result}
+
+
+# ============================================
 # 4. 해외 주식 현재가 (미국)
 # ============================================
 def get_us_current_price(ticker: str, excd: str = "NAS") -> dict:
@@ -325,6 +529,103 @@ def get_us_current_price(ticker: str, excd: str = "NAS") -> dict:
         "EPS": _safe_float(output.get("epsx")),
         "BPS": _safe_float(output.get("bpsx")),
     }
+
+
+# ============================================
+# 4-2. 미국 지수 (나스닥 / S&P500 / 다우)
+# ============================================
+_US_INDEX_SYMBOL = {
+    "NASDAQ": "COMP",
+    "나스닥": "COMP",
+    "SP500": "SPX",
+    "S&P500": "SPX",
+    "S&P": "SPX",
+    "DOW": "DJI",
+    "다우": "DJI",
+}
+
+
+def get_us_index(index: str) -> dict:
+    """미국 지수 현재가.
+
+    index: "NASDAQ" / "SP500" / "DOW" (대소문자·한글 허용)
+    """
+    key = index.upper().strip().replace(" ", "")
+    symbol = _US_INDEX_SYMBOL.get(key) or _US_INDEX_SYMBOL.get(index.strip())
+    if not symbol:
+        return {"error": f"알 수 없는 지수: {index} (허용: NASDAQ, SP500, DOW)"}
+
+    url = f"{config.KIS_BASE_URL}/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"
+    tr_id = "FHKST03030100"
+    today = datetime.now().strftime("%Y%m%d")
+    week_ago = (datetime.now() - timedelta(days=7)).strftime("%Y%m%d")
+    params = {
+        "FID_COND_MRKT_DIV_CODE": "N",
+        "FID_INPUT_ISCD": symbol,
+        "FID_INPUT_DATE_1": week_ago,
+        "FID_INPUT_DATE_2": today,
+        "FID_PERIOD_DIV_CODE": "D",
+    }
+    try:
+        data = _api_get(url, tr_id, params)
+    except Exception as e:
+        return {"error": f"KIS 호출 실패: {e}"}
+
+    if data.get("rt_cd") != "0":
+        return {"error": data.get("msg1", "조회 실패")}
+
+    output1 = data.get("output1", {})
+    output2 = data.get("output2", [])
+    # output2는 최근일부터. 최근일 종가·전일비
+    latest = output2[0] if output2 else {}
+    prev_close = _safe_float(output2[1].get("ovrs_nmix_prpr")) if len(output2) >= 2 else 0.0
+    current = _safe_float(latest.get("ovrs_nmix_prpr"))
+    diff = current - prev_close if prev_close else 0.0
+    pct = (diff / prev_close * 100) if prev_close else 0.0
+
+    return {
+        "지수": index,
+        "심볼": symbol,
+        "현재가": current,
+        "전일대비": round(diff, 2),
+        "등락률": round(pct, 2),
+        "고가": _safe_float(latest.get("ovrs_nmix_hgpr")),
+        "저가": _safe_float(latest.get("ovrs_nmix_lwpr")),
+        "일자": latest.get("stck_bsop_date", ""),
+    }
+
+
+# ============================================
+# 4-3. USD/KRW 환율
+# ============================================
+def get_usd_krw_rate() -> dict:
+    """USD/KRW 환율 (해외주식 환율 조회).
+
+    주의: KIS 환율 엔드포인트는 해외주식 매매용. 데이터가 없으면 error.
+    """
+    url = f"{config.KIS_BASE_URL}/uapi/overseas-stock/v1/trading/inquire-exchange-rate"
+    tr_id = "VTRP6500R"  # 실전/모의 분리 가능. 없으면 error 반환
+    params = {
+        "CANO": "",
+        "ACNT_PRDT_CD": "",
+        "OVRS_EXCG_CD": "NASD",
+    }
+    try:
+        data = _api_get(url, tr_id, params)
+    except Exception as e:
+        return {"error": f"KIS 환율 조회 실패 (미지원일 수 있음): {e}"}
+
+    if data.get("rt_cd") != "0":
+        return {"error": data.get("msg1", "조회 실패")}
+
+    output = data.get("output", [])
+    for item in output if isinstance(output, list) else [output]:
+        if item.get("crcy_cd") in ("USD", "US"):
+            return {
+                "통화쌍": "USD/KRW",
+                "환율": _safe_float(item.get("frst_bltn_exrt")),
+            }
+    return {"error": "USD 환율 항목 없음"}
 
 
 # ============================================

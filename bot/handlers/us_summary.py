@@ -86,8 +86,12 @@ async def us_summary_handler(client: TelegramClient, event) -> None:
         return
 
     try:
+        from summarizer.kis_service import build_us_market_snapshot
+        snapshot = await build_us_market_snapshot()
         await acquire()
         system, prompt = build_us_summary_prompt(messages)
+        if snapshot:
+            prompt = snapshot + "\n" + prompt
         answer = await generate(prompt, None, system=system)
 
         header = f"🇺🇸 미국 시장 요약 ({yesterday.strftime('%m/%d')} 야간)\n\n"

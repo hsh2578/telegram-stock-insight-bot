@@ -83,6 +83,145 @@ async def get_us_current_price(ticker: str, excd: str = "NAS") -> dict:
     return await _cached_call(key, CACHE_TTL_PRICE, kis_api.get_us_current_price, ticker, excd)
 
 
+# ============================================
+# 지수 / 시장 수급 / 환율 (신규)
+# ============================================
+async def get_kr_index(market: str) -> dict:
+    key = ("kr_index", market.upper())
+    return await _cached_call(key, CACHE_TTL_PRICE, kis_api.get_kr_index, market)
+
+
+async def get_kr_sector_index(sector: str) -> dict:
+    key = ("kr_sector", sector)
+    return await _cached_call(key, CACHE_TTL_PRICE, kis_api.get_kr_sector_index, sector)
+
+
+async def get_market_investor_flow(market: str = "KOSPI") -> dict:
+    key = ("mkt_flow", market.upper())
+    return await _cached_call(key, CACHE_TTL_TREND, kis_api.get_market_investor_flow, market)
+
+
+async def get_foreign_institution_top(market: str = "KOSPI", top_n: int = 10) -> dict:
+    key = ("fi_top", market.upper(), top_n)
+    return await _cached_call(key, CACHE_TTL_TREND, kis_api.get_foreign_institution_top, market, top_n)
+
+
+async def get_us_index(index: str) -> dict:
+    key = ("us_index", index.upper())
+    return await _cached_call(key, CACHE_TTL_PRICE, kis_api.get_us_index, index)
+
+
+async def get_usd_krw_rate() -> dict:
+    key = ("fx_usdkrw",)
+    return await _cached_call(key, CACHE_TTL_PRICE, kis_api.get_usd_krw_rate)
+
+
+# ============================================
+# 시장 스냅샷: 요약 프롬프트에 사전 주입할 확정 수치
+# ============================================
+async def build_kr_market_snapshot() -> str:
+    """한국장 요약용 시장 스냅샷. 지수·시장 수급·환율·주요 업종 등락률·외국인 상위.
+
+    반환: 프롬프트 앞에 붙일 한국어 텍스트 블록.
+    Tool이 실패한 항목은 생략(절대 지어내지 않음).
+    """
+    kospi, kosdaq, kospi_flow, kosdaq_flow, fx, semi, auto, bank, bio, fi_top = await asyncio.gather(
+        get_kr_index("KOSPI"),
+        get_kr_index("KOSDAQ"),
+        get_market_investor_flow("KOSPI"),
+        get_market_investor_flow("KOSDAQ"),
+        get_usd_krw_rate(),
+        get_kr_sector_index("반도체"),
+        get_kr_sector_index("자동차"),
+        get_kr_sector_index("은행"),
+        get_kr_sector_index("바이오"),
+        get_foreign_institution_top("KOSPI", 10),
+        return_exceptions=True,
+    )
+
+    lines: list[str] = ["📊 KIS 실시간 확정 시장 데이터 (반드시 아래 수치만 사용)"]
+
+    def _ok(d) -> bool:
+        return isinstance(d, dict) and not d.get("error")
+
+    if _ok(kospi):
+        lines.append(
+            f"- KOSPI: {kospi['현재가']} ({kospi['등락률']:+.2f}%, 전일대비 {kospi['전일대비']:+.2f})"
+        )
+    if _ok(kosdaq):
+        lines.append(
+            f"- KOSDAQ: {kosdaq['현재가']} ({kosdaq['등락률']:+.2f}%, 전일대비 {kosdaq['전일대비']:+.2f})"
+        )
+
+    if _ok(kospi_flow):
+        lines.append(
+            f"- KOSPI 수급(백만원): 외국인 {kospi_flow['외국인_순매수_백만원']:+,}, "
+            f"기관 {kospi_flow['기관_순매수_백만원']:+,}, "
+            f"개인 {kospi_flow['개인_순매수_백만원']:+,}"
+        )
+    if _ok(kosdaq_flow):
+        lines.append(
+            f"- KOSDAQ 수급(백만원): 외국인 {kosdaq_flow['외국인_순매수_백만원']:+,}, "
+            f"기관 {kosdaq_flow['기관_순매수_백만원']:+,}, "
+            f"개인 {kosdaq_flow['개인_순매수_백만원']:+,}"
+        )
+
+    if _ok(fx):
+        lines.append(f"- USD/KRW: {fx['환율']}")
+
+    sector_parts = []
+    for s in (semi, auto, bank, bio):
+        if _ok(s):
+            sector_parts.append(f"{s['업종명']} {s['등락률']:+.2f}%")
+    if sector_parts:
+        lines.append("- 업종 등락률: " + ", ".join(sector_parts))
+
+    if _ok(fi_top) and fi_top.get("상위_종목"):
+        top5 = fi_top["상위_종목"][:5]
+        names = ", ".join(f"{x['종목명']}({x['등락률']:+.2f}%)" for x in top5 if x.get("종목명"))
+        if names:
+            lines.append(f"- 외국인/기관 순매수 상위: {names}")
+
+    if len(lines) == 1:
+        return ""  # 아무것도 못 가져옴
+    return "\n".join(lines) + "\n"
+
+
+async def build_us_market_snapshot() -> str:
+    """미국장 요약용 시장 스냅샷. 나스닥/S&P/다우 + USD/KRW."""
+    nasdaq, sp500, dow, fx = await asyncio.gather(
+        get_us_index("NASDAQ"),
+        get_us_index("SP500"),
+        get_us_index("DOW"),
+        get_usd_krw_rate(),
+        return_exceptions=True,
+    )
+
+    lines: list[str] = ["📊 KIS 실시간 확정 시장 데이터 (반드시 아래 수치만 사용)"]
+
+    def _ok(d) -> bool:
+        return isinstance(d, dict) and not d.get("error")
+
+    if _ok(nasdaq):
+        lines.append(
+            f"- 나스닥: {nasdaq['현재가']} ({nasdaq['등락률']:+.2f}%, 전일대비 {nasdaq['전일대비']:+.2f})"
+        )
+    if _ok(sp500):
+        lines.append(
+            f"- S&P500: {sp500['현재가']} ({sp500['등락률']:+.2f}%, 전일대비 {sp500['전일대비']:+.2f})"
+        )
+    if _ok(dow):
+        lines.append(
+            f"- 다우: {dow['현재가']} ({dow['등락률']:+.2f}%, 전일대비 {dow['전일대비']:+.2f})"
+        )
+    if _ok(fx):
+        lines.append(f"- USD/KRW: {fx['환율']}")
+
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
 async def get_all_financials(code: str, period: str = "0") -> dict:
     """재무 7개 (캐시 TTL 24시간)."""
     key = ("finance", code, period)

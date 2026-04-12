@@ -328,6 +328,84 @@ async def _call_openai(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_kr_index",
+                "description": "KOSPI/KOSDAQ/KOSPI200 지수 현재가·등락률 조회",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "market": {"type": "string", "description": "KOSPI, KOSDAQ, KOSPI200"},
+                    },
+                    "required": ["market"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_us_index",
+                "description": "미국 지수(나스닥/S&P500/다우) 현재가·등락률 조회",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "string", "description": "NASDAQ, SP500, DOW"},
+                    },
+                    "required": ["index"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_kr_sector_index",
+                "description": "국내 업종별 지수 현재가·등락률 (반도체/자동차/은행/바이오 등)",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "sector": {"type": "string", "description": "반도체, 자동차, 은행, 바이오, 화학, 건설, 증권, 보험, 유통, 통신, 게임 등"},
+                    },
+                    "required": ["sector"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_market_investor_flow",
+                "description": "KOSPI/KOSDAQ 시장 전체의 외국인·기관·개인 순매수 금액(당일). 개별 종목 아님.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "market": {"type": "string", "description": "KOSPI, KOSDAQ"},
+                    },
+                    "required": ["market"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_foreign_institution_top",
+                "description": "외국인/기관 순매수 상위 종목 리스트 (당일)",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "market": {"type": "string", "description": "KOSPI, KOSDAQ", "default": "KOSPI"},
+                        "top_n": {"type": "integer", "description": "상위 N개 (기본 10)", "default": 10},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_usd_krw_rate",
+                "description": "USD/KRW 환율 현재가 조회",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
     ]
 
     def _call():
@@ -426,6 +504,33 @@ async def _execute_tool(fn_name: str, fn_args: dict):
         excd = fn_args.get("exchange", "NAS")
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, get_us_current_price, ticker, excd)
+
+    elif fn_name == "get_kr_index":
+        from summarizer import kis_service
+        return await kis_service.get_kr_index(fn_args.get("market", ""))
+
+    elif fn_name == "get_us_index":
+        from summarizer import kis_service
+        return await kis_service.get_us_index(fn_args.get("index", ""))
+
+    elif fn_name == "get_kr_sector_index":
+        from summarizer import kis_service
+        return await kis_service.get_kr_sector_index(fn_args.get("sector", ""))
+
+    elif fn_name == "get_market_investor_flow":
+        from summarizer import kis_service
+        return await kis_service.get_market_investor_flow(fn_args.get("market", "KOSPI"))
+
+    elif fn_name == "get_foreign_institution_top":
+        from summarizer import kis_service
+        return await kis_service.get_foreign_institution_top(
+            fn_args.get("market", "KOSPI"),
+            fn_args.get("top_n", 10),
+        )
+
+    elif fn_name == "get_usd_krw_rate":
+        from summarizer import kis_service
+        return await kis_service.get_usd_krw_rate()
 
     else:
         return {"error": f"알 수 없는 tool: {fn_name}"}
