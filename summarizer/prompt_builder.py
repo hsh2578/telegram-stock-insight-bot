@@ -167,13 +167,31 @@ US_SUMMARY_SYSTEM = """당신은 미국 주식 시장 전문 시황 애널리스
 
 def build_us_summary_prompt(messages: list[dict]) -> tuple[str, str]:
     """미국 시장 일별 요약 프롬프트 (전일 19:00 ~ 당일 06:30 KST 데이터)."""
+    from datetime import datetime, timezone, timedelta
+    KST = timezone(timedelta(hours=9))
+    now = datetime.now(KST)
+    now_str = now.strftime("%Y-%m-%d %H:%M KST")
+    hour = now.hour
+
+    # 미국 시장 상태 판단 (한국시간 기준)
+    if 6 <= hour < 9:
+        us_status = "미국장 마감 직후입니다. 어젯밤 미국 시장 전체를 종합하세요."
+    elif 9 <= hour < 22:
+        us_status = "미국장 마감 후 한참 지났습니다. 어젯밤 미국 시장을 정리하세요."
+    elif 22 <= hour or hour < 6:
+        us_status = "현재 미국장이 진행 중이거나 곧 시작됩니다. 제공된 데이터 범위 내에서 작성하세요."
+    else:
+        us_status = "제공된 데이터 기준으로 작성하세요."
+
     # 채널별 그룹핑
     by_channel: dict[str, list[dict]] = {}
     for msg in messages:
         by_channel.setdefault(msg["channel_name"], []).append(msg)
 
     lines = [
-        "[분석 대상] 어젯밤 미국 시장 (한국시간 전일 19:00 ~ 당일 06:30)\n",
+        "[분석 대상] 미국 시장 (한국시간 전일 19:00 ~ 당일 06:30)",
+        f"[현재 시각] {now_str}",
+        f"[미국 시장 상태] {us_status}\n",
     ]
 
     for channel_name, msgs in by_channel.items():
@@ -252,8 +270,28 @@ CHAT_SYSTEM = """당신은 한국 주식 시장 전문 애널리스트입니다.
 
 
 def build_summary_prompt(target_date: date, messages_by_channel: dict[str, list[dict]]) -> tuple[str, str]:
+    from datetime import datetime, timezone, timedelta
+    KST = timezone(timedelta(hours=9))
+    now = datetime.now(KST)
+    now_str = now.strftime("%Y-%m-%d %H:%M KST")
+
     date_str = target_date.strftime("%Y년 %m월 %d일")
-    lines = [f"[분석 대상 날짜] {date_str}\n"]
+
+    # 시장 상태 판단
+    is_today = (target_date == now.date())
+    hour = now.hour
+    if is_today and 9 <= hour < 16:
+        market_status = "현재 장중입니다. 지금까지 수집된 데이터 기준으로 장중 현황을 작성하세요."
+    elif is_today and hour < 9:
+        market_status = "아직 장 시작 전입니다. 전일/해외 동향 위주로 작성하세요."
+    else:
+        market_status = "장 마감 후입니다. 하루 전체를 종합하여 작성하세요."
+
+    lines = [
+        f"[분석 대상 날짜] {date_str}",
+        f"[현재 시각] {now_str}",
+        f"[시장 상태] {market_status}\n",
+    ]
 
     for channel_name, msgs in messages_by_channel.items():
         channel_text = _format_channel_messages(msgs)
@@ -470,8 +508,13 @@ def build_weekend_prompt(friday: date, sunday: date, messages: list[dict]) -> tu
     for msg in messages:
         by_date[msg["date"]][msg["channel_name"]].append(msg)
 
+    from datetime import datetime, timezone
+    KST = timezone(_td(hours=9))
+    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
+
     lines = [
         f"[분석 대상 기간] {fri_str} ~ {mon_str}",
+        f"[현재 시각] {now_str}",
         "[참고] 금요일 낮 한국장 내용은 이미 금요일 저녁 요약에 반영됨. "
         "이 요약은 금요일 장 마감 이후(저녁 시간대 post-market 코멘트 포함) ~ 주말 해외 시장 반응 ~ 월요일 새벽 장전 코멘트에 집중할 것.\n",
     ]
