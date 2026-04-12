@@ -33,25 +33,50 @@ async def weekend_handler(client: TelegramClient, event) -> None:
             )
             return
     else:
-        # 오늘 기준으로 가장 최근 월요일 찾기
-        today = datetime.now(KST).date()
-        days_since_monday = today.weekday()  # 월=0, 화=1, ..., 일=6
-        if days_since_monday == 0:
-            monday = today  # 오늘이 월요일
+        # 오늘 기준으로 적절한 주말 범위 결정
+        now = datetime.now(KST)
+        today = now.date()
+        weekday = today.weekday()  # 월=0, 화=1, ..., 토=5, 일=6
+
+        if weekday == 5:
+            # 토요일: 이번 금요일 19시 ~ 지금
+            friday = today - timedelta(days=1)
+            monday = today + timedelta(days=2)  # 다음 월요일 (표시용)
+        elif weekday == 6:
+            # 일요일: 이번 금요일 19시 ~ 지금
+            friday = today - timedelta(days=2)
+            monday = today + timedelta(days=1)
+        elif weekday == 0:
+            # 월요일: 지난 금요일 19시 ~ 오늘 06시
+            friday = today - timedelta(days=3)
+            monday = today
         else:
-            monday = today - timedelta(days=days_since_monday)
+            # 화~금: 지난 주말 (지난 금요일 ~ 지난 월요일)
+            days_since_monday = weekday
+            last_monday = today - timedelta(days=days_since_monday)
+            friday = last_monday - timedelta(days=3)
+            monday = last_monday
 
-    sunday = monday - timedelta(days=1)
-    saturday = monday - timedelta(days=2)
-    friday = monday - timedelta(days=3)
+    sunday = friday + timedelta(days=2)
+    saturday = friday + timedelta(days=1)
 
-    # 시간 범위: 금 19:00 ~ 월 06:00 KST
+    # 시간 범위 결정
     start_dt = datetime.combine(friday, datetime.min.time()).replace(hour=19, tzinfo=KST)
-    end_dt = datetime.combine(monday, datetime.min.time()).replace(hour=6, tzinfo=KST)
+
+    now = datetime.now(KST)
+    weekday = now.date().weekday()
+    if weekday in (5, 6):
+        # 토/일: 금 19시 ~ 지금 (진행 중인 주말)
+        end_dt = now
+        end_label = f"현재 ({now.strftime('%H:%M')})"
+    else:
+        # 월~금: 금 19시 ~ 월 06시 (완료된 주말)
+        end_dt = datetime.combine(monday, datetime.min.time()).replace(hour=6, tzinfo=KST)
+        end_label = f"{monday.strftime('%m/%d 월')} 06시"
 
     await event.respond(
         f"📅 주말 요약 생성 중...\n"
-        f"범위: {friday.strftime('%m/%d 금')} 19시 ~ {monday.strftime('%m/%d 월')} 06시"
+        f"범위: {friday.strftime('%m/%d 금')} 19시 ~ {end_label}"
     )
 
     excluded_ids = await get_excluded_ids()
