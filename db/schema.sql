@@ -42,3 +42,14 @@ CREATE TABLE IF NOT EXISTS watched_channels (
     channel_name TEXT NOT NULL,
     added_at     TEXT NOT NULL
 );
+
+-- KIS 시장 스냅샷 캐시: 자동 스케줄에서 현재 시점으로 조회한 KIS 데이터를
+-- 저장해두고, 과거 날짜 수동 요약 시 같은 날짜 스냅샷을 끌어다 씀.
+CREATE TABLE IF NOT EXISTS market_snapshots (
+    date          TEXT NOT NULL,  -- 'YYYY-MM-DD' KST
+    market        TEXT NOT NULL,  -- 'KR' 또는 'US'
+    snapshot_text TEXT NOT NULL,  -- 프롬프트 주입용 포매팅 블록
+    raw_json      TEXT,           -- 원본 dict (재구성 대비)
+    created_at    TEXT NOT NULL,
+    PRIMARY KEY (date, market)
+);

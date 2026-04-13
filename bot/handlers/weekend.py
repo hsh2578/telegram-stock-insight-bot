@@ -103,10 +103,26 @@ async def weekend_handler(client: TelegramClient, event) -> None:
 
     try:
         from summarizer.kis_service import build_kr_market_snapshot, build_us_market_snapshot, build_date_context
-        kr_snap, us_snap = await asyncio.gather(
-            build_kr_market_snapshot(),
-            build_us_market_snapshot(),
-        )
+        from db.market_snapshots_repo import save_snapshot, get_snapshot
+        from datetime import datetime as _dt
+
+        # weekend은 "이번 주말"이 기본(monday == 오늘 KST). 과거 월요일 기준이면 캐시에서 조회.
+        today_kst = _dt.now(KST).date()
+        is_current = monday == today_kst
+
+        if is_current:
+            kr_snap, us_snap = await asyncio.gather(
+                build_kr_market_snapshot(),
+                build_us_market_snapshot(),
+            )
+            if kr_snap:
+                await save_snapshot(monday, "KR", kr_snap)
+            if us_snap:
+                await save_snapshot(monday, "US", us_snap)
+        else:
+            kr_snap = await get_snapshot(monday, "KR") or ""
+            us_snap = await get_snapshot(monday, "US") or ""
+
         snapshot = (kr_snap + "\n" + us_snap).strip()
         date_ctx = build_date_context()
         await acquire()
