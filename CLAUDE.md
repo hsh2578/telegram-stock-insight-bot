@@ -44,7 +44,7 @@ Telegram Channels → Crawler(Telethon) → SQLite(영구) + ChromaDB(벡터) �
 OpenAI function calling으로 LLM이 필요시 자율 호출. 등록 Tool: `resolve_stock_code`, `get_stock_price`, `get_investor_trend`, `get_us_stock_price`, `get_kr_index`, `get_us_index`, `get_kr_sector_index`, `get_market_investor_flow`, `get_foreign_institution_top`, `get_usd_krw_rate`. `_execute_tool()`에서 디스패치.
 
 ### KIS 사전 주입 (할루시네이션 차단)
-요약 핸들러는 LLM 호출 전에 `build_kr_market_snapshot()` / `build_us_market_snapshot()` + `build_date_context()` 를 프롬프트 맨 앞에 prepend. **과거 날짜 수동 요약 시에는 KIS 스냅샷 생략** (시점 불일치 방지). 자동 스케줄은 항상 현재 시점이라 주입됨.
+요약 핸들러는 LLM 호출 전에 `build_kr_market_snapshot()` / `build_us_market_snapshot()` + `build_date_context()` 를 프롬프트 맨 앞에 prepend. 자동 스케줄/오늘 날짜는 실시간 조회 후 `market_snapshots` 테이블(`db/market_snapshots_repo.py`)에 저장. 과거 날짜 수동 요약은 DB 캐시에서 조회, 없으면 생략(시점 불일치 방지). 백필은 없고 오늘부터 자연 축적 방식.
 
 ### 3-소스 데이터 원칙 (프롬프트 규칙)
 모든 요약 프롬프트는 (A) 사전 주입 KIS 확정 데이터, (B) LLM Tool Call 결과, (C) 채널 데이터 — 이 셋만 쓰도록 강제. 학습 지식 수치 사용 금지. 개별 종목 수치는 B 먼저 시도 → 실패 시 C 폴백 → 둘 다 없으면 정성 표현.
