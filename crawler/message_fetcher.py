@@ -4,8 +4,6 @@ from datetime import date, datetime, timezone, timedelta
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError, ChannelPrivateError
 from db.messages_repo import insert_message, get_latest_message_id
-from db.vector_store import upsert_messages
-from summarizer.embedder import embed_batch
 import config
 from utils.logger import logger
 
@@ -13,52 +11,10 @@ from utils.logger import logger
 KST = timezone(timedelta(hours=9))
 
 
+# NOTE: 2026-04-15 ChromaDB 의존 제거. /chat이 SQLite 키워드 검색으로 전환됨.
+# 과거 호환용 no-op 유지 (스케줄러에서 참조하는 경우 대비). 실제 벡터 인덱싱 없음.
 async def _index_to_vector_store(pending: list[dict]) -> int:
-    """수집된 메시지 배치를 ChromaDB에 인덱싱.
-
-    - 텍스트가 없는(이미지 전용) 메시지는 벡터 저장 대상에서 제외
-    - config.EMBEDDING_BATCH_SIZE 단위로 OpenAI embed API 호출
-    - 배치 간 sleep으로 rate limit 폭주 방지 (큰 채널 9000+ 메시지 대응)
-    - embed_batch 자체에 RateLimitError exponential backoff 내장
-    - 실패 시 warning만 남기고 진행 (SQLite 저장은 이미 완료된 상태)
-
-    Returns: 벡터 저장에 성공한 레코드 수
-    """
-    if not pending:
-        return 0
-
-    # 텍스트 있는 것만 필터
-    text_records = [r for r in pending if (r.get("text") or "").strip()]
-    if not text_records:
-        return 0
-
-    batch_size = config.EMBEDDING_BATCH_SIZE
-    total_upserted = 0
-    total_batches = (len(text_records) + batch_size - 1) // batch_size
-
-    # 큰 채널 (>10 배치)일 때만 sleep 적용 (작은 채널은 빠르게 처리)
-    apply_throttle = total_batches > 10
-
-    for i in range(0, len(text_records), batch_size):
-        batch = text_records[i : i + batch_size]
-        texts = [r["text"] for r in batch]
-        try:
-            embeddings = await embed_batch(texts)
-            upserted = await upsert_messages(batch, embeddings)
-            total_upserted += upserted
-        except Exception as e:
-            logger.warning(
-                f"벡터 인덱싱 배치 실패 (크기={len(batch)}): {e} "
-                f"(SQLite는 저장됨, 다음 backfill에서 복구 가능)"
-            )
-            # rate limit 에러 후 잠시 더 대기
-            await asyncio.sleep(3)
-
-        # 큰 채널은 배치 간 1.5초 throttle (분당 약 40배치 = 800k 토큰 안전 한도)
-        if apply_throttle and i + batch_size < len(text_records):
-            await asyncio.sleep(1.5)
-
-    return total_upserted
+    return 0
 
 
 async def fetch_channel_messages(

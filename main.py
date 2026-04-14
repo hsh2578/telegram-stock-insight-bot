@@ -1,6 +1,5 @@
 import asyncio
 from db.connection import init_db, close_db
-from db.vector_store import init_vector_store
 from crawler.client import init_userbot, stop_userbot, get_userbot
 from scheduler.collector import start_scheduler, stop_scheduler, set_bot_client
 from bot.application import register_handlers
@@ -24,12 +23,8 @@ async def run_bot() -> None:
 
 
 async def main() -> None:
-    logger.info("텔레그램 주식 요약 봇 시작")
+    logger.info("텔레그램 주식 요약 봇 시작 (SQLite 키워드 검색 모드)")
     await init_db(config.DB_PATH)
-    try:
-        await init_vector_store()
-    except Exception as e:
-        logger.warning(f"ChromaDB 초기화 실패 (봇은 정상 작동, RAG 검색만 제한됨): {e}")
 
     while True:
         try:

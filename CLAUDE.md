@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-텔레그램 주식 채널 자동 수집 + LLM 요약 봇. Telethon userbot으로 채널 메시지를 수집하고, OpenAI/OpenRouter/Gemini LLM으로 분석하여 텔레그램으로 전송한다. 한국투자증권(KIS) API로 실시간 시세·수급·지수를 주입해 할루시네이션을 차단하고, ChromaDB RAG로 과거 메시지 벡터 검색을 지원한다.
+텔레그램 주식 채널 자동 수집 + LLM 요약 봇. Telethon userbot으로 채널 메시지를 수집하고, OpenAI/OpenRouter/Gemini LLM으로 분석하여 텔레그램으로 전송한다. 한국투자증권(KIS) API로 실시간 시세·수급·지수를 주입해 할루시네이션을 차단한다. `/chat` 자유 질문은 SQLite 다중 키워드 검색 + 채널·날짜 필터 기반(2026-04-15 ChromaDB 벡터 검색 방식 폐기).
 
 ## How to Run
 
@@ -15,20 +15,20 @@ python main.py
 
 `.env` 필수 키:
 - `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `BOT_TOKEN`, `ALLOWED_USER_ID`
-- `OPENAI_API_KEY` (주 LLM + 임베딩), `GEMINI_API_KEY` (폴백), `OPENROUTER_API_KEY` (보조 폴백)
+- `OPENAI_API_KEY` (주 LLM, gpt-4.1-mini + gpt-4o-mini), `GEMINI_API_KEY` (폴백), `OPENROUTER_API_KEY` (보조 폴백)
 - `KIS_APP_KEY`, `KIS_APP_SECRET` (KIS OpenAPI), `KIS_BASE_URL` (기본 모의투자)
 
-DB 상태 확인: `python scripts/check_db.py` (SQLite vs ChromaDB 카운트 비교)
+DB 상태 확인: `python scripts/real_db_stats.py` (30일 일별·채널별 수집 집계)
 
 ## Architecture
 
 **데이터 흐름:**
-Telegram Channels → Crawler(Telethon) → SQLite(영구) + ChromaDB(벡터) → Preprocessor → [KIS 스냅샷 주입] → Prompt Builder → LLM(OpenAI → OpenRouter → Gemini 폴백) → Tool Calling(KIS) → Formatter → Telegram
+Telegram Channels → Crawler(Telethon) → SQLite(영구) → Preprocessor → [KIS 스냅샷 주입] → Prompt Builder → LLM(OpenAI gpt-4.1-mini → OpenRouter → Gemini 폴백) → Tool Calling(KIS) → Formatter → Telegram
 
 **핵심 레이어:**
 - `crawler/` - Telethon userbot 수집 + 증분/미디어 다운로드. `kis_api.py`는 KIS OpenAPI sync 래퍼 (종목, 지수, 업종, 시장 수급, 환율, 재무)
-- `db/` - aiosqlite Repository 패턴 + `vector_store.py`(ChromaDB)
-- `summarizer/` - `gemini_client.py`(LLM 폴백 체인 + Tool Calling), `kis_service.py`(async 래퍼 + 스냅샷 빌더), `embedder.py`(OpenAI embedding), `prompt_builder.py`(시스템/프롬프트 생성), `rate_limiter.py`
+- `db/` - aiosqlite Repository 패턴. `messages_repo.search_messages_advanced()`가 /chat의 키워드 OR + 채널 LIKE + 날짜 범위 + 제외 채널 필터 담당
+- `summarizer/` - `gemini_client.py`(LLM 폴백 체인 + Tool Calling), `kis_service.py`(async 래퍼 + 스냅샷 빌더), `keyword_extractor.py`(질문 → {keywords, days, channel} JSON 추출), `prompt_builder.py`(시스템/프롬프트 생성), `rate_limiter.py`
 - `bot/handlers/` - 명령어별 핸들러 (summary, us_summary, weekend, weekly, hotissue, stock, news, chat, watch, register, channels, status, refresh)
 - `scheduler/collector.py` - APScheduler. 매시간 수집 + 19시 한국 요약 + 07시(화-토) 미국 요약 + 월요일 06시 주말 요약
 
@@ -38,7 +38,7 @@ Telegram Channels → Crawler(Telethon) → SQLite(영구) + ChromaDB(벡터) �
 `prompt_builder.py`의 모든 `build_*()` 함수는 `(system, prompt)` 튜플 반환. 핸들러는 `generate(prompt, None, system=system)` 호출. `gemini_client.py`의 `generate()`가 OpenAI는 system message로, Gemini는 `system_instruction`으로 분리 전달.
 
 ### LLM 폴백 체인
-`gemini_client.py`: OpenAI(`gpt-4o-mini`) 먼저 시도 → 실패 시 OpenRouter 텍스트 모델 체인 → 최종 Gemini 2.0 Flash. 이미지 포함 시 Vision 모델 분기.
+`gemini_client.py`: OpenAI(`gpt-4.1-mini`, 1M 컨텍스트) 먼저 시도 → 실패 시 OpenRouter 텍스트 모델 체인 → 최종 Gemini 2.0 Flash. 이미지 포함 시 Vision 모델 분기. 키워드 추출만 별도로 `gpt-4o-mini`(저비용) 사용.
 
 ### KIS Tool Calling
 OpenAI function calling으로 LLM이 필요시 자율 호출. 등록 Tool: `resolve_stock_code`, `get_stock_price`, `get_investor_trend`, `get_us_stock_price`, `get_kr_index`, `get_us_index`, `get_kr_sector_index`, `get_market_investor_flow`, `get_foreign_institution_top`, `get_usd_krw_rate`. `_execute_tool()`에서 디스패치.
@@ -49,8 +49,8 @@ OpenAI function calling으로 LLM이 필요시 자율 호출. 등록 Tool: `reso
 ### 3-소스 데이터 원칙 (프롬프트 규칙)
 모든 요약 프롬프트는 (A) 사전 주입 KIS 확정 데이터, (B) LLM Tool Call 결과, (C) 채널 데이터 — 이 셋만 쓰도록 강제. 학습 지식 수치 사용 금지. 개별 종목 수치는 B 먼저 시도 → 실패 시 C 폴백 → 둘 다 없으면 정성 표현.
 
-### RAG (벡터 검색)
-`db/vector_store.py`(ChromaDB) + `summarizer/embedder.py`(OpenAI `text-embedding-3-small`, 1536 dim). 수집된 메시지는 SQLite에 저장 후 배치 임베딩(`EMBEDDING_BATCH_SIZE=100`). `/chat` 같은 자유 질문에서 관련 과거 메시지 time-decay 재랭킹으로 검색. ChromaDB 초기화 실패해도 봇은 정상 작동(graceful degradation, RAG만 비활성).
+### /chat 키워드 검색 (SQLite)
+`bot/handlers/chat.py` → `summarizer/keyword_extractor.extract_query_intent()`로 질문에서 {keywords, days, channel} JSON 추출 → `db/messages_repo.search_messages_advanced()`로 SQLite 다중 LIKE OR + 채널 LIKE + 날짜 범위 + 제외 채널 필터 → `_apply_budget()`에서 timestamp DESC 정렬된 후보를 `CHAT_CHAR_BUDGET`(250K자) + `CHAT_MSG_COUNT_LIMIT`(300건) + `CHAT_PER_CHANNEL_MAX`(15K자) 이중 상한으로 선별 → `build_chat_prompt()`에서 `[MM-DD HH:MM] [채널명]` 포맷으로 timestamp 오름차순 출력. ChromaDB 폐기(2026-04-15).
 
 ### Rate Limiter
 `rate_limiter.py`: 15 calls/min, 1500/day (Gemini 무료 기준). async lock으로 동시 호출 방지.
@@ -76,7 +76,7 @@ OpenAI function calling으로 LLM이 필요시 자율 호출. 등록 Tool: `reso
 - `AUTO_SUMMARY_HOUR = 19` - 월-금 저녁 한국 일별 요약
 - `AUTO_US_SUMMARY_HOUR = 7` - 화-토 아침 미국 세션 요약
 - `OPENAI_MODEL`, `GEMINI_MODEL`, `OPENROUTER_TEXT_MODELS` - LLM 폴백 체인 구성
-- `EMBEDDING_MODEL`, `EMBEDDING_BATCH_SIZE`, `EMBEDDING_MAX_CHARS` - RAG 파라미터
+- `CHAT_DEFAULT_DAYS`, `CHAT_MSG_COUNT_LIMIT`, `CHAT_CHAR_BUDGET`, `CHAT_PER_CHANNEL_MAX`, `CHAT_MSG_TRUNCATE` - /chat 키워드 검색 파라미터
 - `KIS_RATE_LIMIT_PER_SEC = 18` - KIS 모의투자 제한
 
 ## Deploy
@@ -88,4 +88,4 @@ cd ~/telegram-bot && git pull && sudo systemctl restart telegram-bot
 journalctl -u telegram-bot -n 100 -f
 ```
 
-venv를 통해 `pip install -r requirements.txt` 실행. ChromaDB 메모리 부담 크므로 VM 메모리 모니터링 필요.
+venv를 통해 `pip install -r requirements.txt` 실행.

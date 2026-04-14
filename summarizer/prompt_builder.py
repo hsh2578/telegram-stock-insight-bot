@@ -1102,16 +1102,17 @@ def build_chat_prompt(
     today: date,
     recent_messages: list[dict] | None = None,
 ) -> tuple[str, str]:
-    """RAG 기반 /chat 프롬프트 빌더.
+    """/chat 프롬프트 빌더 (SQLite 키워드 검색 결과 기반).
 
     Args:
         user_question: 사용자 질문
-        rag_messages: 벡터 검색으로 선별된 관련 메시지 (날짜 메타데이터 포함)
-        today: 오늘 날짜 (LLM에게 시간 컨텍스트 제공)
-        recent_messages: 추가 최신 메시지 (최신성 보강용, 선택)
+        rag_messages: 키워드·채널·날짜 필터링된 메시지 (date·timestamp·channel_name·text 필수)
+        today: 오늘 날짜
+        recent_messages: (레거시 호환용, 현재 미사용)
 
-    Returns:
-        (system, prompt) 튜플
+    포맷:
+        [MM-DD HH:MM] [채널명] 본문...
+        게시 시각(timestamp) 오름차순 정렬 → LLM이 시계열 흐름 파악 용이
     """
     today_str = today.strftime("%Y년 %m월 %d일")
 
@@ -1120,40 +1121,34 @@ def build_chat_prompt(
         f"[사용자 질문]",
         user_question,
         "",
-        f"[관련 채널 데이터 - 벡터 검색 결과 {len(rag_messages)}건]",
-        "(질문과 의미적으로 관련성 높은 순으로 선별됨. 시계열 파악을 위해 날짜 순으로 정렬)",
+        f"[관련 채널 데이터 - 키워드·채널·날짜 매칭 {len(rag_messages)}건]",
+        "(메시지 게시 시각(KST) 오름차순 정렬. 시간까지 표시되니 흐름·순서 기반 판단 가능)",
         "",
     ]
 
-    # 날짜 → 시간 순 정렬 (시계열 파악 용이)
-    def _sort_key(m: dict) -> tuple[str, str]:
+    # timestamp 오름차순 정렬 (없으면 date로 폴백)
+    def _sort_key(m: dict) -> tuple[str, str, int]:
         return (
+            str(m.get("timestamp") or m.get("date") or ""),
             str(m.get("date") or ""),
-            str(m.get("timestamp") or ""),
+            int(m.get("message_id") or 0),
         )
 
     sorted_rag = sorted(rag_messages, key=_sort_key)
 
     for msg in sorted_rag:
+        ts_str = str(msg.get("timestamp") or "")
         d = msg.get("date") or "?"
+        # [MM-DD HH:MM] 포맷. timestamp 있으면 시각까지, 없으면 날짜만
+        if ts_str and len(ts_str) >= 16:
+            # ISO "2026-04-14T13:50:23+09:00" → "04-14 13:50"
+            label = f"{ts_str[5:10]} {ts_str[11:16]}"
+        else:
+            label = str(d)[5:] if len(str(d)) >= 10 else str(d)
         ch = msg.get("channel_name") or "?"
         text = truncate(msg.get("text") or "", 500)
         if text:
-            lines.append(f"[{d}] [{ch}] {text}")
-
-    # 최신성 보강: 최근 N일 메시지 추가 (RAG 결과에 누락된 최근 이슈 방지)
-    if recent_messages:
-        lines.append("")
-        lines.append(f"[최신 채널 데이터 - 최근 {config.CHAT_RECENT_DAYS}일]")
-        by_channel_recent: dict[str, list[dict]] = {}
-        for msg in recent_messages:
-            name = msg.get("channel_name") or "?"
-            by_channel_recent.setdefault(name, []).append(msg)
-        for ch_name, ch_msgs in by_channel_recent.items():
-            ch_text = _format_channel_messages(ch_msgs)
-            if ch_text:
-                truncated = truncate(ch_text, 1500)
-                lines.append(f"\n[{ch_name}]\n{truncated}")
+            lines.append(f"[{label}] [{ch}] {text}")
 
     lines.append("")
     lines.append(f"[다시 한 번 사용자 질문]")

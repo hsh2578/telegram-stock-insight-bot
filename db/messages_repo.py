@@ -146,6 +146,63 @@ async def search_messages_by_keyword(keyword: str, days: int = 7) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+async def search_messages_advanced(
+    keywords: list[str],
+    days: int,
+    channel_hint: str | None = None,
+    excluded_channel_ids: set[int] | None = None,
+    limit: int = 1000,
+) -> list[dict]:
+    """다중 키워드 OR + 채널명 LIKE + 날짜 범위 + 제외 채널 필터.
+
+    - 키워드 비어있으면 텍스트 필터 없이 날짜·채널만 적용 (채널 전체 요약 케이스)
+    - 매치된 키워드 수로 내림차순 + timestamp 내림차순 정렬 → 상위 limit개 반환
+    - channel_hint는 channel_name LIKE '%hint%' (부분 매칭)
+    - text IS NOT NULL 조건으로 이미지 전용 메시지 제외
+    """
+    from datetime import date, timedelta
+
+    start_date = (date.today() - timedelta(days=max(days - 1, 0))).isoformat()
+    db = await get_db()
+
+    params: list = [start_date]
+    where = ["date >= ?", "text IS NOT NULL", "text != ''"]
+
+    if channel_hint:
+        where.append("channel_name LIKE ?")
+        params.append(f"%{channel_hint}%")
+
+    if keywords:
+        kw_clauses = ["text LIKE ?" for _ in keywords]
+        where.append("(" + " OR ".join(kw_clauses) + ")")
+        for kw in keywords:
+            params.append(f"%{kw}%")
+
+        # 매치된 키워드 수 계산용 CASE SUM
+        match_score_expr = " + ".join(
+            [f"CASE WHEN text LIKE ? THEN 1 ELSE 0 END" for _ in keywords]
+        )
+        score_params = [f"%{kw}%" for kw in keywords]
+    else:
+        match_score_expr = "0"
+        score_params = []
+
+    sql = f"""
+        SELECT *, ({match_score_expr}) AS match_score
+        FROM messages
+        WHERE {' AND '.join(where)}
+        ORDER BY timestamp DESC, date DESC, match_score DESC, message_id DESC
+        LIMIT ?
+    """
+    params = score_params + params + [limit]
+
+    async with db.execute(sql, params) as cursor:
+        rows = await cursor.fetchall()
+
+    excluded = excluded_channel_ids or set()
+    return [dict(row) for row in rows if row["channel_id"] not in excluded]
+
+
 async def get_latest_message_id(channel_id: int) -> int | None:
     """채널의 가장 최근 수집된 메시지 ID (증분 수집용)"""
     db = await get_db()

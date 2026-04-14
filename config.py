@@ -22,9 +22,10 @@ GEMINI_API_KEY = _require("GEMINI_API_KEY")
 OPENROUTER_API_KEY = _require("OPENROUTER_API_KEY")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-# OpenAI API (2차 폴백, 유료 - 선택적)
+# OpenAI API (1차 LLM - 유료)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-OPENAI_MODEL = "gpt-4o-mini"  # 저비용 고품질 ($0.15/$0.60 per 1M tokens)
+OPENAI_MODEL = "gpt-4.1-mini"  # 1M 컨텍스트, 긴 입력 품질 우수 ($0.40/$1.60 per 1M tokens)
+OPENAI_KEYWORD_MODEL = "gpt-4o-mini"  # 키워드 추출용 (저비용, 500토큰 수준 쿼리)
 
 # 한국투자증권 OpenAPI (실시간 시세/수급/재무 조회)
 KIS_APP_KEY = os.getenv("KIS_APP_KEY", "")
@@ -59,25 +60,18 @@ SESSIONS_DIR = "data/sessions"
 IMAGES_DIR = "data/images"
 CHROMA_PATH = "data/chroma"                     # ChromaDB 로컬 저장 경로
 
-# RAG 설정 (/chat 벡터 검색)
-EMBEDDING_MODEL = "text-embedding-3-small"      # OpenAI: $0.02/1M tokens, 1536 dim
-EMBEDDING_BATCH_SIZE = 100                      # 한 번에 임베딩할 메시지 수
-EMBEDDING_MAX_CHARS = 8000                      # 메시지 임베딩 전 truncate 기준
-CHAT_RAG_DAYS = 30                              # /chat 벡터 검색 범위 (일) - 한 달 풀
-CHAT_TOP_K = 50                                 # 최종 LLM에 전달할 메시지 수
-CHAT_RECENT_DAYS = 0                            # recent 블록 미사용 (RAG + 시간 감쇠가 처리)
-
-# 시간 감쇠 재랭킹 (텔레그램 신선도 우선 원칙)
-# 페널티 = CHAT_AGE_PENALTY_WEIGHT × (1 - exp(-나이일수 / CHAT_AGE_HALF_LIFE_DAYS))
-CHAT_AGE_HALF_LIFE_DAYS = 7.0                   # 반감기 (일) - 1주일 지나면 페널티 63% 도달
-CHAT_AGE_PENALTY_WEIGHT = 0.3                   # 최대 나이 페널티 (거리 스케일)
-CHAT_RERANK_CANDIDATE_MULT = 4                  # 재랭킹 후보 풀 배수 (top_k × 4 = 200개 fetch)
+# /chat 설정 (SQLite 키워드 검색, gpt-4.1-mini 기반, 월 ~8000~9000원 예산)
+CHAT_DEFAULT_DAYS = 14              # 질문에 시간 표현 없으면 기본 14일
+CHAT_MSG_COUNT_LIMIT = 300          # 메시지 건수 상한
+CHAT_CHAR_BUDGET = 250_000          # 총 글자수 상한 (~75K 토큰)
+CHAT_PER_CHANNEL_MAX = 15_000       # 한 채널이 예산 독점 방지
+CHAT_MSG_TRUNCATE = 600             # 개별 메시지 truncate 상한
 
 MAX_IMAGES_PER_CHANNEL_PER_DAY = 3
 MESSAGE_DELAY = 0.5      # 채널 간 딜레이 (초)
 IMAGE_DELAY = 1.5        # 이미지 다운로드 간 딜레이 (초)
-MAX_CHARS_PER_CHANNEL = 3000        # 일일 요약: 채널당 LLM 입력 최대 (최신 메시지 우선 유지)
-MAX_CHARS_PER_CHANNEL_WEEKLY = 800  # 주간 요약: 채널당 글자수 (7일×23채널 = 약 13만자 이내)
+MAX_CHARS_PER_CHANNEL = 5000          # 일일 요약: 채널당 LLM 입력 (50채널 ≈ 75K 토큰)
+MAX_CHARS_PER_CHANNEL_WEEKLY = 2500   # 주말 요약: 채널당 글자수 (5일치 종합)
 
 TELEGRAM_MAX_LEN = 4096  # 텔레그램 메시지 최대 길이
 
