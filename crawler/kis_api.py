@@ -222,29 +222,31 @@ def get_investor_trend(code: str, days: int = 10) -> dict:
         return {"error": "데이터 없음"}
 
     recent = items[:days]
-    foreign_net = 0
+    foreign_net = 0       # 단위: 백만원 (거래대금 기준)
     institution_net = 0
     individual_net = 0
     detail: list[dict] = []
 
     for item in recent:
-        f_buy = _safe_int(item.get("frgn_ntby_qty"))
-        i_buy = _safe_int(item.get("orgn_ntby_qty"))
-        p_buy = _safe_int(item.get("prsn_ntby_qty"))
+        # 거래대금(백만원) 사용. 수량(qty)이 아니라 _tr_pbmn 필드를 써야 "+1억원" 같은 의미 있는 수치.
+        f_amt = _safe_int(item.get("frgn_ntby_tr_pbmn"))
+        i_amt = _safe_int(item.get("orgn_ntby_tr_pbmn"))
+        p_amt = _safe_int(item.get("prsn_ntby_tr_pbmn"))
 
-        foreign_net += f_buy
-        institution_net += i_buy
-        individual_net += p_buy
+        foreign_net += f_amt
+        institution_net += i_amt
+        individual_net += p_amt
 
         detail.append({
             "날짜": item.get("stck_bsop_date", ""),
-            "외국인": f_buy,
-            "기관": i_buy,
-            "개인": p_buy,
+            "외국인_백만원": f_amt,
+            "기관_백만원": i_amt,
+            "개인_백만원": p_amt,
         })
 
     return {
         "기간": f"최근 {len(recent)}일",
+        "단위": "백만원",
         "외국인_순매수": foreign_net,
         "기관_순매수": institution_net,
         "개인_순매수": individual_net,

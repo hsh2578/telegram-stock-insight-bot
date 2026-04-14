@@ -385,14 +385,14 @@ async def build_top_kr_stocks_snapshot(
         if per and per > 0:
             parts.append(f"PER {per:.1f}")
         if mcap and mcap > 0:
-            # KIS 시총 단위가 백만원 → 조 단위로 환산
-            parts.append(f"시총 {mcap / 1_000_000:.1f}조")
+            # KIS hts_avls 단위 = 억원 → 조원으로 환산 (1조 = 10,000억)
+            parts.append(f"시총 {mcap / 10_000:.1f}조")
 
-        # 5일 누적 수급 (백만원 단위)
+        # 5일 누적 수급 (백만원 → 억원으로 환산: ÷100)
         if isinstance(trend, dict) and not trend.get("error"):
-            f5 = trend.get("외국인_순매수") or 0
-            o5 = trend.get("기관_순매수") or 0
-            parts.append(f"5일 외인 {f5:+,}백만, 기관 {o5:+,}백만")
+            f5 = (trend.get("외국인_순매수") or 0) // 100
+            o5 = (trend.get("기관_순매수") or 0) // 100
+            parts.append(f"5일 외인 {f5:+,}억, 기관 {o5:+,}억")
 
         lines.append(f"- {name}({code}) 채널{mention}회: " + ", ".join(parts))
 
