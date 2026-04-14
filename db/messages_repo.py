@@ -169,8 +169,10 @@ async def search_messages_advanced(
     where = ["date >= ?", "text IS NOT NULL", "text != ''"]
 
     if channel_hint:
-        where.append("channel_name LIKE ?")
-        params.append(f"%{channel_hint}%")
+        # 채널명 띄어쓰기 무시 매칭: "트리플아이" → "트리플 아이 - Insight..." 매칭 가능
+        # SQLite REPLACE로 양쪽 공백 제거 후 LIKE
+        where.append("REPLACE(channel_name, ' ', '') LIKE ?")
+        params.append(f"%{channel_hint.replace(' ', '')}%")
 
     if keywords:
         kw_clauses = ["text LIKE ?" for _ in keywords]

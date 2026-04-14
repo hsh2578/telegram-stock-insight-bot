@@ -278,19 +278,37 @@ async def build_us_market_snapshot() -> str:
 # ============================================
 _US_TICKER_RE = re.compile(r"\(([A-Z]{2,5})\)")
 _US_TICKER_BLACKLIST = {
-    "KOSPI", "KOSDAQ", "USD", "KRW", "EUR", "JPY", "CNY",
-    "GDP", "CPI", "PPI", "FOMC", "FED", "ETF", "ECB",
-    "AI", "IT", "PER", "PBR", "EPS", "ROE", "ROA",
-    "HBM", "EUV", "DRAM", "NAND", "PCB", "OLED",
-    "OK", "NO", "YES", "USA", "CEO", "CFO", "IPO",
-    "ETC", "BUY", "SELL", "HOLD", "EV", "OS", "SUV",
-    "LCD", "LED", "RAM", "SSD", "USB", "HDD", "API",
-    "ML", "VR", "AR", "VC", "PE", "MA", "IR",
+    # 통화·국가
+    "KOSPI", "KOSDAQ", "USD", "KRW", "EUR", "JPY", "CNY", "USA", "EU", "UK",
+    # 매크로 지표
+    "GDP", "CPI", "PPI", "PCE", "FOMC", "FED", "ECB", "ETF", "BOJ", "BOK",
+    "QE", "QT", "ISM", "FRED", "CPI",
+    # 산업·기술 약어
+    "AI", "IT", "OS", "EV", "SUV", "API", "ML", "VR", "AR", "IPO", "MA",
+    "HBM", "EUV", "DRAM", "NAND", "PCB", "OLED", "LCD", "LED", "SSD", "HDD",
+    "RAM", "USB", "GPU", "CPU", "TPU", "ASIC", "FPGA", "SOC", "MCU",
+    # 재무 지표
+    "PER", "PBR", "EPS", "ROE", "ROA", "BPS", "DPS", "EBIT", "EBITDA",
+    "DCF", "IRR", "ROI", "WACC", "CAGR",
+    # 직책·일반
+    "OK", "NO", "YES", "CEO", "CFO", "COO", "CTO", "CMO", "CIO", "CPO",
+    "ETC", "BUY", "SELL", "HOLD", "VC", "PE", "IR", "PR", "HR", "RND",
+    # 기술적 분석 지표
+    "RSI", "MACD", "EMA", "SMA", "WMA", "OBV", "ADX", "ATR", "DMI",
+    "BB", "KDJ", "STO", "CCI", "ICH", "VWAP", "TWAP", "PSAR",
+    # 원자재·자원 약어
+    "WTI", "OPEC", "LNG", "LPG", "REE",
+    # 거래·주문 용어
+    "ASK", "BID", "TWAP", "VWAP", "TWA", "DMA", "OTC",
 }
 
 
 def _count_kr_stock_mentions(messages: list[dict]) -> "Counter[tuple[str, str]]":
     """채널 메시지 본문에서 stock_master에 등록된 종목명 등장 횟수 카운트.
+
+    - 길이 ≤ 3인 짧은 별칭(SK, LG, SM 등)은 단어 경계 체크 (substring 부풀림 방지)
+    - 길이 ≥ 4인 종목명은 일반 substring 카운트 (한글 단어경계는 까다로워서 4자+ 는 충분히 specific)
+    - 종목코드 6자리 직접 매칭도 추가
 
     Returns: Counter[(종목명, 종목코드)] = 멘션 횟수
     """
@@ -301,17 +319,24 @@ def _count_kr_stock_mentions(messages: list[dict]) -> "Counter[tuple[str, str]]"
     name_to_check: list[str] = []
     name_to_check.extend(data.get("stocks", {}).keys())
     name_to_check.extend(data.get("aliases", {}).keys())
-    # 종목코드 6자리 자체도 본문에 나오면 카운트
     code_pattern = re.compile(r"\b(\d{6})\b")
 
-    all_text_parts = [(m.get("text") or "") for m in messages]
-    all_text = " ".join(all_text_parts)
+    all_text = " ".join((m.get("text") or "") for m in messages)
 
     counter: "Counter[tuple[str, str]]" = Counter()
     for name in name_to_check:
         if len(name) < 2:
             continue
-        cnt = all_text.count(name)
+
+        if len(name) <= 3:
+            # 짧은 별칭: 한글/영문/숫자 경계 체크 → "SK"가 "SK하이닉스" 안에서 카운트되지 않게
+            pattern = re.compile(
+                r"(?<![가-힣A-Za-z0-9])" + re.escape(name) + r"(?![가-힣A-Za-z0-9])"
+            )
+            cnt = len(pattern.findall(all_text))
+        else:
+            cnt = all_text.count(name)
+
         if cnt <= 0:
             continue
         code, canonical = resolve_stock_code(name)
@@ -322,7 +347,6 @@ def _count_kr_stock_mentions(messages: list[dict]) -> "Counter[tuple[str, str]]"
 
     # 코드 직접 매칭
     for m in code_pattern.findall(all_text):
-        # 이미 위에서 잡힌 종목이면 추가 카운트만
         canonical = next(
             (n for n, c in data.get("stocks", {}).items() if c == m),
             None,
@@ -401,19 +425,42 @@ async def build_top_kr_stocks_snapshot(
     return "\n".join(lines) + "\n"
 
 
+async def _fetch_us_price_with_fallback(ticker: str) -> dict:
+    """NAS 시도 → 실패/0값이면 NYS 재시도 (META, JPM 같은 NYSE 종목 대응)."""
+    nas = await get_us_current_price(ticker, "NAS")
+    if isinstance(nas, dict) and not nas.get("error"):
+        cur = nas.get("현재가") or 0
+        try:
+            if float(cur) > 0:
+                return nas
+        except (TypeError, ValueError):
+            pass
+    # NAS 실패/0값 → NYS 재시도
+    nys = await get_us_current_price(ticker, "NYS")
+    if isinstance(nys, dict) and not nys.get("error"):
+        cur = nys.get("현재가") or 0
+        try:
+            if float(cur) > 0:
+                return nys
+        except (TypeError, ValueError):
+            pass
+    return nas if isinstance(nas, dict) else {"error": "NAS/NYS 모두 실패"}
+
+
 async def build_top_us_stocks_snapshot(
     messages: list[dict], top_n: int = 7
 ) -> str:
     """미국 채널에서 가장 자주 언급된 ticker N개 KIS 실시간 시세 블록.
 
     LLM Tool Calling 미작동 시 환각 차단용 사전 주입.
+    NAS 실패 시 NYS 자동 재시도 (META, JPM 등 NYSE 종목).
     """
     counter = _count_us_ticker_mentions(messages)
     if not counter:
         return ""
     top = counter.most_common(top_n)
 
-    fetches = [get_us_current_price(ticker, "NAS") for ticker, _ in top]
+    fetches = [_fetch_us_price_with_fallback(ticker) for ticker, _ in top]
     results = await asyncio.gather(*fetches, return_exceptions=True)
 
     lines: list[str] = ["📌 채널 주목 미국 종목 KIS 실시간 (사용 가능한 수치만)"]
@@ -422,7 +469,6 @@ async def build_top_us_stocks_snapshot(
             continue
         cur = data.get("현재가") or 0
         if not cur:
-            # NAS 실패 시 NYS 재시도 — 이 단계에선 생략 (다음 라운드에 추가 가능)
             continue
         chg_pct = data.get("등락률") or 0
         chg_abs = data.get("전일대비") or 0
