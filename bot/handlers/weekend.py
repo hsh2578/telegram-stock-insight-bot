@@ -102,18 +102,22 @@ async def weekend_handler(client: TelegramClient, event) -> None:
         return
 
     try:
-        from summarizer.kis_service import build_kr_market_snapshot, build_us_market_snapshot, build_date_context
+        from summarizer.kis_service import (
+            build_kr_market_snapshot, build_us_market_snapshot, build_date_context,
+            build_top_kr_stocks_snapshot, build_top_us_stocks_snapshot,
+        )
         from db.market_snapshots_repo import save_snapshot, get_snapshot
         from datetime import datetime as _dt
 
-        # weekend은 "이번 주말"이 기본(monday == 오늘 KST). 과거 월요일 기준이면 캐시에서 조회.
         today_kst = _dt.now(KST).date()
         is_current = monday == today_kst
 
         if is_current:
-            kr_snap, us_snap = await asyncio.gather(
+            kr_snap, us_snap, kr_top, us_top = await asyncio.gather(
                 build_kr_market_snapshot(),
                 build_us_market_snapshot(),
+                build_top_kr_stocks_snapshot(messages, top_n=8),
+                build_top_us_stocks_snapshot(messages, top_n=8),
             )
             if kr_snap:
                 await save_snapshot(monday, "KR", kr_snap)
@@ -122,14 +126,19 @@ async def weekend_handler(client: TelegramClient, event) -> None:
         else:
             kr_snap = await get_snapshot(monday, "KR") or ""
             us_snap = await get_snapshot(monday, "US") or ""
+            kr_top = ""
+            us_top = ""
 
         snapshot = (kr_snap + "\n" + us_snap).strip()
+        top_block = (kr_top + "\n" + us_top).strip()
         date_ctx = build_date_context()
         await acquire()
         system, prompt = build_weekend_prompt(friday, sunday, messages)
         prefix = date_ctx
         if snapshot:
             prefix += "\n" + snapshot
+        if top_block:
+            prefix += "\n" + top_block
         prompt = prefix + "\n\n" + prompt
         answer = await generate(prompt, None, system=system)
 

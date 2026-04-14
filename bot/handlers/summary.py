@@ -71,7 +71,9 @@ async def summary_handler(client: TelegramClient, event) -> None:
         # - 오늘 날짜: 실시간 KIS 조회 → DB에 캐시
         # - 과거 날짜: DB 캐시에서 조회, 없으면 생략
         try:
-            from summarizer.kis_service import build_kr_market_snapshot, build_date_context
+            from summarizer.kis_service import (
+                build_kr_market_snapshot, build_date_context, build_top_kr_stocks_snapshot,
+            )
             from db.market_snapshots_repo import save_snapshot, get_snapshot
             from datetime import datetime, timezone, timedelta
             today_kst = datetime.now(timezone(timedelta(hours=9))).date()
@@ -80,8 +82,10 @@ async def summary_handler(client: TelegramClient, event) -> None:
                 snapshot = await build_kr_market_snapshot()
                 if snapshot:
                     await save_snapshot(target_date, "KR", snapshot)
+                top_stocks = await build_top_kr_stocks_snapshot(messages, top_n=8)
             else:
                 snapshot = await get_snapshot(target_date, "KR") or ""
+                top_stocks = ""  # 과거 날짜는 시점 일치 안 함
 
             date_ctx = build_date_context()
             await acquire()
@@ -89,6 +93,8 @@ async def summary_handler(client: TelegramClient, event) -> None:
             prefix = date_ctx
             if snapshot:
                 prefix += "\n" + snapshot
+            if top_stocks:
+                prefix += "\n" + top_stocks
             prompt = prefix + "\n" + prompt
             summary_text = await generate(prompt, None, system=system)
 

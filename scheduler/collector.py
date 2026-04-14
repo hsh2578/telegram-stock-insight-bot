@@ -80,8 +80,29 @@ async def _auto_summary_job() -> None:
         for msg in messages:
             messages_by_channel.setdefault(msg["channel_name"], []).append(msg)
 
+        # KIS 실시간 시장 데이터 사전 주입 + DB 캐시 저장
+        from summarizer.kis_service import (
+            build_kr_market_snapshot, build_date_context, build_top_kr_stocks_snapshot,
+        )
+        from db.market_snapshots_repo import save_snapshot
+        snapshot = await build_kr_market_snapshot()
+        if snapshot:
+            try:
+                await save_snapshot(today, "KR", snapshot)
+            except Exception as e:
+                logger.warning(f"KR 스냅샷 저장 실패({today}): {e}")
+        # 채널 주목 한국 종목 KIS 사전 조회 (Tool Calling 미작동 환각 차단)
+        top_stocks = await build_top_kr_stocks_snapshot(messages, top_n=8)
+        date_ctx = build_date_context()
+
         await acquire()
         system, prompt = build_summary_prompt(today, messages_by_channel)
+        prefix = date_ctx
+        if snapshot:
+            prefix += "\n" + snapshot
+        if top_stocks:
+            prefix += "\n" + top_stocks
+        prompt = prefix + "\n" + prompt
         summary_text = await generate(prompt, None, system=system)
 
         if not summary_text or not summary_text.strip():
@@ -152,8 +173,29 @@ async def _auto_us_summary_job() -> None:
                 )
             return
 
+        # KIS 실시간 미국 시장 스냅샷 사전 주입 + DB 캐시
+        from summarizer.kis_service import (
+            build_us_market_snapshot, build_date_context, build_top_us_stocks_snapshot,
+        )
+        from db.market_snapshots_repo import save_snapshot
+        snapshot = await build_us_market_snapshot()
+        if snapshot:
+            try:
+                await save_snapshot(today, "US", snapshot)
+            except Exception as e:
+                logger.warning(f"US 스냅샷 저장 실패({today}): {e}")
+        # 채널 주목 미국 종목 KIS 사전 조회 (Tool Calling 미작동 환각 차단)
+        top_stocks = await build_top_us_stocks_snapshot(messages, top_n=8)
+        date_ctx = build_date_context()
+
         await acquire()
         system, prompt = build_us_summary_prompt(messages)
+        prefix = date_ctx
+        if snapshot:
+            prefix += "\n" + snapshot
+        if top_stocks:
+            prefix += "\n" + top_stocks
+        prompt = prefix + "\n" + prompt
         summary_text = await generate(prompt, None, system=system)
 
         if not summary_text or not summary_text.strip():
@@ -226,8 +268,53 @@ async def _weekend_summary_job() -> None:
                 )
             return
 
+        # KIS 실시간 시장 스냅샷 사전 주입 (한국+미국) + DB 캐시
+        from summarizer.kis_service import (
+            build_kr_market_snapshot, build_us_market_snapshot, build_date_context,
+            build_top_kr_stocks_snapshot, build_top_us_stocks_snapshot,
+        )
+        from db.market_snapshots_repo import save_snapshot
+        kr_snap, us_snap = await asyncio.gather(
+            build_kr_market_snapshot(),
+            build_us_market_snapshot(),
+            return_exceptions=True,
+        )
+        if isinstance(kr_snap, str) and kr_snap:
+            try:
+                await save_snapshot(today, "KR", kr_snap)
+            except Exception as e:
+                logger.warning(f"KR 스냅샷 저장 실패({today}): {e}")
+        else:
+            kr_snap = ""
+        if isinstance(us_snap, str) and us_snap:
+            try:
+                await save_snapshot(today, "US", us_snap)
+            except Exception as e:
+                logger.warning(f"US 스냅샷 저장 실패({today}): {e}")
+        else:
+            us_snap = ""
+        # 채널 주목 종목 KIS 사전 조회 (한국 + 미국 둘 다)
+        kr_top, us_top = await asyncio.gather(
+            build_top_kr_stocks_snapshot(messages, top_n=8),
+            build_top_us_stocks_snapshot(messages, top_n=8),
+            return_exceptions=True,
+        )
+        kr_top = kr_top if isinstance(kr_top, str) else ""
+        us_top = us_top if isinstance(us_top, str) else ""
+        date_ctx = build_date_context()
+
         await acquire()
         system, prompt = build_weekend_prompt(friday, sunday, messages)
+        prefix = date_ctx
+        if kr_snap:
+            prefix += "\n" + kr_snap
+        if kr_top:
+            prefix += "\n" + kr_top
+        if us_snap:
+            prefix += "\n" + us_snap
+        if us_top:
+            prefix += "\n" + us_top
+        prompt = prefix + "\n" + prompt
         summary_text = await generate(prompt, None, system=system)
 
         if not summary_text or not summary_text.strip():

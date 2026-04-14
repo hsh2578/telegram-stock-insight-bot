@@ -86,12 +86,12 @@ async def us_summary_handler(client: TelegramClient, event) -> None:
         return
 
     try:
-        from summarizer.kis_service import build_us_market_snapshot, build_date_context
+        from summarizer.kis_service import (
+            build_us_market_snapshot, build_date_context, build_top_us_stocks_snapshot,
+        )
         from db.market_snapshots_repo import save_snapshot, get_snapshot
         # 현재 세션(date 인자 없음): 실시간 KIS 조회 → DB 캐시
         # 과거 세션(date 인자 있음): DB 캐시에서 조회, 없으면 생략
-        # 저장 키는 "세션 종료일" 기준 — us_summary는 `yesterday` 변수가 세션 시작일이므로
-        # 종료일(yesterday + 1일)을 사용: 화요일 07시 실행이면 월요일 야간 세션, 저장은 화요일.
         from datetime import timedelta as _td
         session_end_date = yesterday + _td(days=1)
         is_current = not parts
@@ -99,14 +99,18 @@ async def us_summary_handler(client: TelegramClient, event) -> None:
             snapshot = await build_us_market_snapshot()
             if snapshot:
                 await save_snapshot(session_end_date, "US", snapshot)
+            top_stocks = await build_top_us_stocks_snapshot(messages, top_n=8)
         else:
             snapshot = await get_snapshot(session_end_date, "US") or ""
+            top_stocks = ""  # 과거 세션은 시점 일치 안 함
         date_ctx = build_date_context()
         await acquire()
         system, prompt = build_us_summary_prompt(messages)
         prefix = date_ctx
         if snapshot:
             prefix += "\n" + snapshot
+        if top_stocks:
+            prefix += "\n" + top_stocks
         prompt = prefix + "\n" + prompt
         answer = await generate(prompt, None, system=system)
 

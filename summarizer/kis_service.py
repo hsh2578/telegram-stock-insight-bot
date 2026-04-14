@@ -7,7 +7,9 @@
 """
 
 import asyncio
+import re
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -264,6 +266,171 @@ async def build_us_market_snapshot() -> str:
         )
     if _ok(fx):
         lines.append(f"- USD/KRW: {fx['환율']}")
+
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+# ============================================
+# 채널 메시지 → 자주 언급된 종목 추출 → KIS 사전 조회 블록
+# (LLM Tool Calling이 종종 호출 안 하는 종목 환각을 사전 차단)
+# ============================================
+_US_TICKER_RE = re.compile(r"\(([A-Z]{2,5})\)")
+_US_TICKER_BLACKLIST = {
+    "KOSPI", "KOSDAQ", "USD", "KRW", "EUR", "JPY", "CNY",
+    "GDP", "CPI", "PPI", "FOMC", "FED", "ETF", "ECB",
+    "AI", "IT", "PER", "PBR", "EPS", "ROE", "ROA",
+    "HBM", "EUV", "DRAM", "NAND", "PCB", "OLED",
+    "OK", "NO", "YES", "USA", "CEO", "CFO", "IPO",
+    "ETC", "BUY", "SELL", "HOLD", "EV", "OS", "SUV",
+    "LCD", "LED", "RAM", "SSD", "USB", "HDD", "API",
+    "ML", "VR", "AR", "VC", "PE", "MA", "IR",
+}
+
+
+def _count_kr_stock_mentions(messages: list[dict]) -> "Counter[tuple[str, str]]":
+    """채널 메시지 본문에서 stock_master에 등록된 종목명 등장 횟수 카운트.
+
+    Returns: Counter[(종목명, 종목코드)] = 멘션 횟수
+    """
+    from collections import Counter
+    from utils.stock_resolver import _load, resolve_stock_code
+
+    data = _load()
+    name_to_check: list[str] = []
+    name_to_check.extend(data.get("stocks", {}).keys())
+    name_to_check.extend(data.get("aliases", {}).keys())
+    # 종목코드 6자리 자체도 본문에 나오면 카운트
+    code_pattern = re.compile(r"\b(\d{6})\b")
+
+    all_text_parts = [(m.get("text") or "") for m in messages]
+    all_text = " ".join(all_text_parts)
+
+    counter: "Counter[tuple[str, str]]" = Counter()
+    for name in name_to_check:
+        if len(name) < 2:
+            continue
+        cnt = all_text.count(name)
+        if cnt <= 0:
+            continue
+        code, canonical = resolve_stock_code(name)
+        if not code:
+            continue
+        key_name = canonical or name
+        counter[(key_name, code)] += cnt
+
+    # 코드 직접 매칭
+    for m in code_pattern.findall(all_text):
+        # 이미 위에서 잡힌 종목이면 추가 카운트만
+        canonical = next(
+            (n for n, c in data.get("stocks", {}).items() if c == m),
+            None,
+        )
+        if canonical:
+            counter[(canonical, m)] += 1
+    return counter
+
+
+def _count_us_ticker_mentions(messages: list[dict]) -> "Counter[str]":
+    """채널 메시지에서 (NVDA), (AAPL) 같은 미국 ticker 패턴 추출."""
+    from collections import Counter
+
+    counter: "Counter[str]" = Counter()
+    for m in messages:
+        text = m.get("text") or ""
+        for ticker in _US_TICKER_RE.findall(text):
+            if ticker in _US_TICKER_BLACKLIST:
+                continue
+            counter[ticker] += 1
+    return counter
+
+
+async def build_top_kr_stocks_snapshot(
+    messages: list[dict], top_n: int = 7
+) -> str:
+    """한국 채널에서 가장 자주 언급된 종목 N개 KIS 실시간 시세·수급 블록.
+
+    LLM Tool Calling 미작동 시 환각 차단용 사전 주입.
+    """
+    counter = _count_kr_stock_mentions(messages)
+    if not counter:
+        return ""
+    top = counter.most_common(top_n)
+
+    # 병렬 조회: 각 종목당 시세 + 5일 수급
+    fetches = []
+    for (_, code), _ in top:
+        fetches.append(get_current_price(code))
+        fetches.append(get_investor_trend(code, days=5))
+    results = await asyncio.gather(*fetches, return_exceptions=True)
+
+    lines: list[str] = ["📌 채널 주목 한국 종목 KIS 실시간 (사용 가능한 수치만)"]
+    for i, ((name, code), mention) in enumerate(top):
+        price = results[i * 2]
+        trend = results[i * 2 + 1]
+
+        if not isinstance(price, dict) or price.get("error"):
+            continue
+        cur = price.get("현재가") or 0
+        if not cur:
+            continue
+
+        chg_pct = price.get("등락률") or 0
+        chg_abs = price.get("전일대비") or 0
+        per = price.get("PER") or 0
+        mcap = price.get("시가총액") or 0
+
+        parts = [f"{cur:,}원 ({chg_pct:+.2f}%, 전일비 {chg_abs:+,})"]
+        if per and per > 0:
+            parts.append(f"PER {per:.1f}")
+        if mcap and mcap > 0:
+            # KIS 시총 단위가 백만원 → 조 단위로 환산
+            parts.append(f"시총 {mcap / 1_000_000:.1f}조")
+
+        # 5일 누적 수급 (백만원 단위)
+        if isinstance(trend, dict) and not trend.get("error"):
+            f5 = trend.get("외국인_순매수") or 0
+            o5 = trend.get("기관_순매수") or 0
+            parts.append(f"5일 외인 {f5:+,}백만, 기관 {o5:+,}백만")
+
+        lines.append(f"- {name}({code}) 채널{mention}회: " + ", ".join(parts))
+
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+async def build_top_us_stocks_snapshot(
+    messages: list[dict], top_n: int = 7
+) -> str:
+    """미국 채널에서 가장 자주 언급된 ticker N개 KIS 실시간 시세 블록.
+
+    LLM Tool Calling 미작동 시 환각 차단용 사전 주입.
+    """
+    counter = _count_us_ticker_mentions(messages)
+    if not counter:
+        return ""
+    top = counter.most_common(top_n)
+
+    fetches = [get_us_current_price(ticker, "NAS") for ticker, _ in top]
+    results = await asyncio.gather(*fetches, return_exceptions=True)
+
+    lines: list[str] = ["📌 채널 주목 미국 종목 KIS 실시간 (사용 가능한 수치만)"]
+    for (ticker, mention), data in zip(top, results):
+        if not isinstance(data, dict) or data.get("error"):
+            continue
+        cur = data.get("현재가") or 0
+        if not cur:
+            # NAS 실패 시 NYS 재시도 — 이 단계에선 생략 (다음 라운드에 추가 가능)
+            continue
+        chg_pct = data.get("등락률") or 0
+        chg_abs = data.get("전일대비") or 0
+        vol = data.get("거래량") or 0
+        parts = [f"${cur:,.2f} ({chg_pct:+.2f}%, 전일비 {chg_abs:+.2f})"]
+        if vol and vol > 0:
+            parts.append(f"거래량 {vol:,}")
+        lines.append(f"- {ticker} 채널{mention}회: " + ", ".join(parts))
 
     if len(lines) == 1:
         return ""
