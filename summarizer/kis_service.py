@@ -464,18 +464,20 @@ async def build_top_us_stocks_snapshot(
     results = await asyncio.gather(*fetches, return_exceptions=True)
 
     lines: list[str] = ["📌 채널 주목 미국 종목 KIS 실시간 (사용 가능한 수치만)"]
+    MIN_VOL = 500_000  # 거래량 50만주 미만 → 잘못 매칭된 ticker일 가능성 (LEO/IND/FCF 같은)
     for (ticker, mention), data in zip(top, results):
         if not isinstance(data, dict) or data.get("error"):
             continue
         cur = data.get("현재가") or 0
         if not cur:
             continue
+        vol = data.get("거래량") or 0
+        if vol < MIN_VOL:
+            # 거래량 너무 적은 ticker는 잘못 매칭됐을 가능성 큼 (대형주 보장)
+            continue
         chg_pct = data.get("등락률") or 0
         chg_abs = data.get("전일대비") or 0
-        vol = data.get("거래량") or 0
-        parts = [f"${cur:,.2f} ({chg_pct:+.2f}%, 전일비 {chg_abs:+.2f})"]
-        if vol and vol > 0:
-            parts.append(f"거래량 {vol:,}")
+        parts = [f"${cur:,.2f} ({chg_pct:+.2f}%, 전일비 {chg_abs:+.2f})", f"거래량 {vol:,}"]
         lines.append(f"- {ticker} 채널{mention}회: " + ", ".join(parts))
 
     if len(lines) == 1:
