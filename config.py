@@ -70,7 +70,7 @@ CHAT_MSG_TRUNCATE = 600             # 개별 메시지 truncate 상한
 MAX_IMAGES_PER_CHANNEL_PER_DAY = 3
 MESSAGE_DELAY = 0.5      # 채널 간 딜레이 (초)
 IMAGE_DELAY = 1.5        # 이미지 다운로드 간 딜레이 (초)
-MAX_CHARS_PER_CHANNEL = 5000          # 일일 요약: 채널당 LLM 입력 (50채널 ≈ 75K 토큰)
+MAX_CHARS_PER_CHANNEL = 6000          # 일일 요약: 채널당 LLM 입력 (50채널 ≈ 90K 토큰)
 MAX_CHARS_PER_CHANNEL_WEEKLY = 2500   # 주말 요약: 채널당 글자수 (5일치 종합)
 
 TELEGRAM_MAX_LEN = 4096  # 텔레그램 메시지 최대 길이
