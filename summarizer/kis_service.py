@@ -124,20 +124,43 @@ async def build_kr_market_snapshot() -> str:
 
     반환: 프롬프트 앞에 붙일 한국어 텍스트 블록.
     Tool이 실패한 항목은 생략(절대 지어내지 않음).
+    실패 시 어느 API가 실패했는지 로그에 명시 (이전엔 silent였음).
     """
-    kospi, kosdaq, kospi_flow, kosdaq_flow, fx, semi, auto, bank, bio, fi_top = await asyncio.gather(
-        get_kr_index("KOSPI"),
-        get_kr_index("KOSDAQ"),
-        get_market_investor_flow("KOSPI"),
-        get_market_investor_flow("KOSDAQ"),
-        get_usd_krw_rate(),
-        get_kr_sector_index("반도체"),
-        get_kr_sector_index("자동차"),
-        get_kr_sector_index("은행"),
-        get_kr_sector_index("바이오"),
-        get_foreign_institution_top("KOSPI", 10),
-        return_exceptions=True,
-    )
+    targets = [
+        ("KOSPI", get_kr_index("KOSPI")),
+        ("KOSDAQ", get_kr_index("KOSDAQ")),
+        ("KOSPI_flow", get_market_investor_flow("KOSPI")),
+        ("KOSDAQ_flow", get_market_investor_flow("KOSDAQ")),
+        ("USD/KRW", get_usd_krw_rate()),
+        ("반도체", get_kr_sector_index("반도체")),
+        ("자동차", get_kr_sector_index("자동차")),
+        ("은행", get_kr_sector_index("은행")),
+        ("바이오", get_kr_sector_index("바이오")),
+        ("외국인_상위", get_foreign_institution_top("KOSPI", 10)),
+    ]
+    results = await asyncio.gather(*(t[1] for t in targets), return_exceptions=True)
+    by_name = dict(zip([t[0] for t in targets], results))
+
+    # 실패 진단 로그
+    fail_summary = []
+    for name, r in by_name.items():
+        if isinstance(r, Exception):
+            fail_summary.append(f"{name}=Exc({type(r).__name__}:{r})")
+        elif isinstance(r, dict) and r.get("error"):
+            fail_summary.append(f"{name}=err({r.get('error')})")
+    if fail_summary:
+        logger.warning(f"[KIS KR 스냅샷] 실패 항목 {len(fail_summary)}/10: {'; '.join(fail_summary)}")
+
+    kospi = by_name["KOSPI"]
+    kosdaq = by_name["KOSDAQ"]
+    kospi_flow = by_name["KOSPI_flow"]
+    kosdaq_flow = by_name["KOSDAQ_flow"]
+    fx = by_name["USD/KRW"]
+    semi = by_name["반도체"]
+    auto = by_name["자동차"]
+    bank = by_name["은행"]
+    bio = by_name["바이오"]
+    fi_top = by_name["외국인_상위"]
 
     lines: list[str] = ["📊 KIS 실시간 확정 시장 데이터 (반드시 아래 수치만 사용)"]
 
@@ -153,25 +176,35 @@ async def build_kr_market_snapshot() -> str:
             f"- KOSDAQ: {kosdaq['현재가']} ({kosdaq['등락률']:+.2f}%, 전일대비 {kosdaq['전일대비']:+.2f})"
         )
 
-    if _ok(kospi_flow):
+    # 시장 수급: KIS 모의투자는 모두 0으로 반환 → 0이면 "데이터 없음"으로 간주
+    def _flow_has_data(flow) -> bool:
+        if not _ok(flow):
+            return False
+        return any(
+            int(flow.get(k, 0) or 0) != 0
+            for k in ("외국인_순매수_백만원", "기관_순매수_백만원", "개인_순매수_백만원")
+        )
+
+    if _flow_has_data(kospi_flow):
         lines.append(
             f"- KOSPI 수급(백만원): 외국인 {kospi_flow['외국인_순매수_백만원']:+,}, "
             f"기관 {kospi_flow['기관_순매수_백만원']:+,}, "
             f"개인 {kospi_flow['개인_순매수_백만원']:+,}"
         )
-    if _ok(kosdaq_flow):
+    if _flow_has_data(kosdaq_flow):
         lines.append(
             f"- KOSDAQ 수급(백만원): 외국인 {kosdaq_flow['외국인_순매수_백만원']:+,}, "
             f"기관 {kosdaq_flow['기관_순매수_백만원']:+,}, "
             f"개인 {kosdaq_flow['개인_순매수_백만원']:+,}"
         )
 
-    if _ok(fx):
+    if _ok(fx) and float(fx.get("환율") or 0) > 0:
         lines.append(f"- USD/KRW: {fx['환율']}")
 
+    # 업종: 0값(미지원)은 제외
     sector_parts = []
     for s in (semi, auto, bank, bio):
-        if _ok(s):
+        if _ok(s) and float(s.get("현재가") or 0) > 0:
             sector_parts.append(f"{s['업종명']} {s['등락률']:+.2f}%")
     if sector_parts:
         lines.append("- 업종 등락률: " + ", ".join(sector_parts))
@@ -188,7 +221,11 @@ async def build_kr_market_snapshot() -> str:
 
 
 async def build_us_market_snapshot() -> str:
-    """미국장 요약용 시장 스냅샷. 나스닥/S&P/다우 + USD/KRW."""
+    """미국장 요약용 시장 스냅샷. 나스닥/S&P/다우 + USD/KRW.
+
+    KIS 모의투자는 DJI(다우) 조회가 간헐적으로 0 반환 → current>0 가드로 차단.
+    0값이 프롬프트에 들어가면 LLM이 "다우 0.0 (0.00%)" 같은 환각 서술 생성.
+    """
     nasdaq, sp500, dow, fx = await asyncio.gather(
         get_us_index("NASDAQ"),
         get_us_index("SP500"),
@@ -199,18 +236,29 @@ async def build_us_market_snapshot() -> str:
 
     lines: list[str] = ["📊 KIS 실시간 확정 시장 데이터 (반드시 아래 수치만 사용)"]
 
+    def _ok_index(d) -> bool:
+        """지수 응답 정상 + 현재가 > 0 확인 (KIS 0값 방지)."""
+        if not isinstance(d, dict):
+            return False
+        if d.get("error"):
+            return False
+        try:
+            return float(d.get("현재가") or 0) > 0
+        except (TypeError, ValueError):
+            return False
+
     def _ok(d) -> bool:
         return isinstance(d, dict) and not d.get("error")
 
-    if _ok(nasdaq):
+    if _ok_index(nasdaq):
         lines.append(
             f"- 나스닥: {nasdaq['현재가']} ({nasdaq['등락률']:+.2f}%, 전일대비 {nasdaq['전일대비']:+.2f})"
         )
-    if _ok(sp500):
+    if _ok_index(sp500):
         lines.append(
             f"- S&P500: {sp500['현재가']} ({sp500['등락률']:+.2f}%, 전일대비 {sp500['전일대비']:+.2f})"
         )
-    if _ok(dow):
+    if _ok_index(dow):
         lines.append(
             f"- 다우: {dow['현재가']} ({dow['등락률']:+.2f}%, 전일대비 {dow['전일대비']:+.2f})"
         )

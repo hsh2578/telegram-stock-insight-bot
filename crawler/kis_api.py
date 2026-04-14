@@ -417,10 +417,14 @@ def get_market_investor_flow(market: str = "KOSPI") -> dict:
     # 시장별 투자자매매동향 (일별)
     url = f"{config.KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-investor-daily-by-market"
     tr_id = "FHPTJ04040000"
+    today_str = datetime.now().strftime("%Y%m%d")
     params = {
-        "FID_INPUT_ISCD_1": "KSP" if market_code == "0001" else "KSQ",
+        "FID_COND_MRKT_DIV_CODE": "U",
         "FID_INPUT_ISCD": market_code,
-        "FID_INPUT_DATE_1": datetime.now().strftime("%Y%m%d"),
+        "FID_INPUT_ISCD_1": "KSP" if market_code == "0001" else "KSQ",
+        "FID_INPUT_ISCD_2": "Y",
+        "FID_INPUT_DATE_1": today_str,
+        "FID_INPUT_DATE_2": today_str,
     }
     try:
         data = _api_get(url, tr_id, params)
