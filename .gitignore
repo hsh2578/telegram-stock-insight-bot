@@ -1,22 +1,53 @@
+# ===== 자격증명 / 비밀 (절대 커밋 금지) =====
 .env
-# data/ 전체 무시하되 stock_master.json 만 화이트리스트
-data/*
-!data/stock_master.json
-*.session
-__pycache__/
-*.pyc
-*.pyo
-.DS_Store
+.env.*
+!.env.example
 텔레그램 봇 api.env
-bot.log
-*.log
-
-# IDE / 툴 아티팩트
-.claude/
-
-# 자격증명/비밀 파일 (절대 커밋 금지)
 한국투자증권 Api.txt
 *api*.txt
 *API*.txt
 credentials.txt
 secrets.txt
+*.pem
+*.key
+
+# ===== 런타임 데이터 (DB / 세션 / 토큰 / 미디어) =====
+# data/ 전체 무시하되 stock_master.json 만 화이트리스트
+data/*
+!data/stock_master.json
+*.session
+*.session-journal
+.kis_token.json
+
+# ===== 로그 =====
+bot.log
+*.log
+
+# ===== Python =====
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+venv/
+.venv/
+env/
+
+# ===== IDE / 툴 아티팩트 =====
+.claude/
+.vscode/
+.idea/
+.playwright-mcp/
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== 포트폴리오 외 산출물 (로컬 보관, 저장소 제외) =====
+공모전/
+스크린샷*.png
+dacon-*.png
+NEXT_STEPS.md
+server_check.md
