@@ -1,6 +1,6 @@
 # 텔레그램 주식 채널 AI 요약 봇
 
-> 50여 개 주식 텔레그램 채널을 자동 수집하고, 한국투자증권 OpenAPI 실시간 시세로 환각을 차단한 LLM이 매일 시장 요약·종목 분석·자유 질의응답을 텔레그램으로 전송하는 프로덕션 봇.
+> 50여 개 주식 텔레그램 채널을 자동 수집하고, 한국투자증권 OpenAPI 실시간 시세로 환각을 차단한 LLM이 매일 시장 요약·종목 분석·자유 질의응답을 텔레그램으로 전송하던 봇 (GCP VM에서 2026년 5월까지 운영, 현재 중단).
 
 <p>
 <img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white">
@@ -34,7 +34,7 @@
 | `/hotissue` | 여러 채널이 공통 언급한 핫이슈 추출 |
 | `/stock 삼성전자` | 종목 투자포인트 분석 (KIS 시세 결합) |
 | `/news [URL]` · `/analyze [텍스트]` | 뉴스/텍스트 직접 투자 분석 |
-| 일반 텍스트 | SQLite 다중 키워드 검색 기반 자유 질의응답 (RAG) |
+| 일반 텍스트 | SQLite 다중 키워드 검색으로 원문을 찾아 답하는 자유 질의응답 |
 | `/watch` · `/channels` · `/register` | 관심 채널·수집 채널·사용자 승인 관리 |
 
 자동 스케줄: **매시간 수집** · 평일 19시 한국 요약 · 화–토 07시 미국 요약 · 월요일 06시 주말 종합.
@@ -145,7 +145,7 @@ LLM이 마크다운 표·헤더를 출력하면 텔레그램에서 깨진다. `_
 │   └── preprocessor.py      메시지 정제
 ├── db/                      aiosqlite Repository 패턴
 │   ├── schema.sql           스키마 (복합 PK·인덱스)
-│   ├── messages_repo.py     다중 키워드 검색 (RAG 소스)
+│   ├── messages_repo.py     다중 키워드 검색 (질의응답 근거)
 │   └── market_snapshots_repo.py
 ├── summarizer/
 │   ├── gemini_client.py     LLM 폴백 체인 + KIS Tool Calling
